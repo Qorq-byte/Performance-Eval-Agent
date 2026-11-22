@@ -43,7 +43,7 @@
 ## 执行
 
 如遇辱骂、骚扰或其他不可接受的行为，请通过
-[GitHub Issues](https://github.com/Qorq-byte/performance-eval-agent/issues) 联系项目维护者，
+[GitHub Issues](https://github.com/Qorq-byte/Performance-Eval-Agent/issues) 联系项目维护者，
 或直接私信仓库所有者。所有投诉都将得到及时、公正的审查与调查。
 
 项目维护者有义务尊重事件报告者的隐私与安全。

@@ -14,7 +14,7 @@ resumable, human-supervised pipeline.
 [![MySQL](https://img.shields.io/badge/MySQL-8.0-4479A1?logo=mysql&logoColor=white)](https://www.mysql.com/)
 [![Python tests](https://img.shields.io/badge/Python_tests-906_passed-brightgreen)](#tests)
 [![JavaScript tests](https://img.shields.io/badge/JavaScript_tests-71_passed-brightgreen)](#tests)
-[![CI](https://github.com/Qorq-byte/performance-eval-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/Qorq-byte/performance-eval-agent/actions/workflows/ci.yml)
+[![CI](https://github.com/Qorq-byte/Performance-Eval-Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/Qorq-byte/Performance-Eval-Agent/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
 [English](./README.md) · [简体中文](./README.zh-CN.md)
@@ -246,7 +246,7 @@ Use **Python 3.13** to match CI and MySQL 8.0. The Dockerfile currently declares
 Clone the repository, then create an environment for your platform:
 
 ```bash
-git clone https://github.com/Qorq-byte/performance-eval-agent.git
+git clone https://github.com/Qorq-byte/Performance-Eval-Agent.git
 cd performance-eval-agent
 ```
 

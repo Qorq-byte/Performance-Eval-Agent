@@ -22,7 +22,7 @@
 ## 开发环境
 
 ```bash
-git clone https://github.com/Qorq-byte/performance-eval-agent.git
+git clone https://github.com/Qorq-byte/Performance-Eval-Agent.git
 cd performance-eval-agent
 
 python -m venv .venv
@@ -129,7 +129,7 @@ CI 目前尚未配置（见 Roadmap），因此**本地验证结果就是唯一�
 
 ## 报告问题
 
-- 缺陷、功能建议：走 [Issues](https://github.com/Qorq-byte/performance-eval-agent/issues)，请附复现步骤与日志中的 `request_id`；
+- 缺陷、功能建议：走 [Issues](https://github.com/Qorq-byte/Performance-Eval-Agent/issues)，请附复现步骤与日志中的 `request_id`；
 - 安全漏洞：**不要**公开提 Issue，见 [SECURITY.md](./SECURITY.md)。
 
 提问前请先看 [README](./README.md) 的 **What the program guarantees — and what it does not**

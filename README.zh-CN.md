@@ -13,7 +13,7 @@
 [![MySQL](https://img.shields.io/badge/MySQL-8.0-4479A1?logo=mysql&logoColor=white)](https://www.mysql.com/)
 [![Python tests](https://img.shields.io/badge/Python_tests-906_passed-brightgreen)](#测试)
 [![JavaScript tests](https://img.shields.io/badge/JavaScript_tests-71_passed-brightgreen)](#测试)
-[![CI](https://github.com/Qorq-byte/performance-eval-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/Qorq-byte/performance-eval-agent/actions/workflows/ci.yml)
+[![CI](https://github.com/Qorq-byte/Performance-Eval-Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/Qorq-byte/Performance-Eval-Agent/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
 [English](./README.md) · [简体中文](./README.zh-CN.md)
@@ -216,7 +216,7 @@ docker run -d --name performance-eval-agent -p 8000:8000 --env-file .env perform
 先克隆仓库并进入目录，再按操作系统创建环境：
 
 ```bash
-git clone https://github.com/Qorq-byte/performance-eval-agent.git
+git clone https://github.com/Qorq-byte/Performance-Eval-Agent.git
 cd performance-eval-agent
 ```
 

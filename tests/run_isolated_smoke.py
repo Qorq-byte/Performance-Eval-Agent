@@ -179,7 +179,7 @@ def main():
     parser.add_argument("--work-dir", type=Path, help="Parent directory for disposable test artifacts")
     args = parser.parse_args()
     binary = args.mysql_binary.resolve(strict=True) if args.mysql_binary else None
-    root = Path(tempfile.mkdtemp(prefix="ai-grade-replay-", dir=args.work_dir)).resolve()
+    root = Path(tempfile.mkdtemp(prefix="performance-eval-agent-replay-", dir=args.work_dir)).resolve()
     print(f"Isolated smoke artifacts: {root}")
     if binary:
         with isolated_mysql(binary, root) as database_url:

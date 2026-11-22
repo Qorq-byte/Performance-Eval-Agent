@@ -1,10 +1,10 @@
 # ═══════════════════════════════════
-#  祺orQ — Dockerfile
+#  Performance Eval Agent — Dockerfile
 #  基于 Python 3.11-slim，包含 OCR 中文支持
 # ═══════════════════════════════════
 FROM python:3.11-slim
 
-LABEL maintainer="AI Grade Team"
+LABEL maintainer="Performance Eval Agent maintainers"
 LABEL description="AI绩效评价报告生成系统"
 
 # 系统依赖：build-essential (mysqlclient)、tesseract-ocr (图片OCR)、中文语言包

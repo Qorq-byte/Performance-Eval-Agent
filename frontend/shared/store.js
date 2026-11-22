@@ -1,4 +1,4 @@
-/* 云海睿评 · 极简状态容器
+/* Performance Eval Agent · 极简状态容器
  * 目的：模块切换时不再「每次都重新拉全量」。
  * 能力：内存缓存 + TTL 复用 + 失效 + 在途去重（与 api 层配合）+ 可选 sessionStorage 持久化。
  */

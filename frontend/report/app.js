@@ -1,4 +1,4 @@
-/* 云海睿评 · 报告预览页脚本
+/* Performance Eval Agent · 报告预览页脚本
  * 抽离后页面可 no-store，脚本走 /static 协商缓存。
  */
     let sessionId = '';

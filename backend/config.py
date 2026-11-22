@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     """应用配置类"""
     
     # Application Settings
-    APP_NAME: str = "云海睿评 - AI绩效评价报告生成系统"
+    APP_NAME: str = "Performance Eval Agent"
     APP_VERSION: str = "1.0.0"
     DEBUG: bool = False
     HOST: str = "0.0.0.0"
@@ -43,7 +43,7 @@ class Settings(BaseSettings):
     # LangSmith Configuration
     LANGCHAIN_TRACING_V2: bool = False
     LANGCHAIN_API_KEY: str = ""
-    LANGCHAIN_PROJECT: str = "ai-grade-performance-evaluation"
+    LANGCHAIN_PROJECT: str = "performance-eval-agent"
     LANGCHAIN_ENDPOINT: str = "https://api.smith.langchain.com"
     
     # Database Configuration

@@ -1,4 +1,4 @@
-/* 云海睿评 · 登录页脚本
+/* Performance Eval Agent · 登录页脚本
  * 抽离后页面可 no-store，脚本走 /static 协商缓存。
  * 注意：Tailwind 的配置块仍留在页面里（必须在 CDN 之后、且在样式生成之前）。
  */

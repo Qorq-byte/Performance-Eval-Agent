@@ -1,4 +1,4 @@
-/* 云海睿评 · 管理端脚本
+/* Performance Eval Agent · 管理端脚本
  * 从 index.html 抽出来单独托管：页面本身是 no-store（每次都要新），
  * 而脚本走 /static 可以协商缓存 —— 重复访问不用再下这 90KB。
  */

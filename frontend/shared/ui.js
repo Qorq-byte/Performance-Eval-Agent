@@ -1,4 +1,4 @@
-/* 云海睿评 · 共享 UI 原子能力
+/* Performance Eval Agent · 共享 UI 原子能力
  * 目标：替换各页面散落的 innerHTML 拼接、原生 confirm()、无 aria 提示。
  * 全部零依赖，样式内联注入一次，页面无需引入额外 CSS。
  */

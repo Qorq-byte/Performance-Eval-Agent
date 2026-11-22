@@ -169,7 +169,7 @@ def _assemble_report_from_steps(values: dict) -> str:
             sections.append(f"{clean}\n")
 
     sections.append("\n---\n")
-    sections.append("*报告由云海睿评AI生成系统自动生成*")
+    sections.append("*报告由 Performance Eval Agent 自动生成*")
     return "\n".join(sections)
 
 
@@ -207,7 +207,7 @@ def _assemble_report_from_backup_steps(backup: dict) -> str:
             sections.append(f"{content}\n")
 
     sections.append("\n---\n")
-    sections.append("*报告由云海睿评AI生成系统自动生成*")
+    sections.append("*报告由 Performance Eval Agent 自动生成*")
     return "\n".join(sections)
 
 

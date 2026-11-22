@@ -2346,7 +2346,7 @@ class PerformanceAgent:
         if evidence_index:
             sections.append(evidence_index)
         sections.append("\n---\n")
-        sections.append(f"*报告由云海睿评AI生成系统自动生成*")
+        sections.append(f"*报告由 Performance Eval Agent 自动生成*")
 
         return "\n".join(sections)
 

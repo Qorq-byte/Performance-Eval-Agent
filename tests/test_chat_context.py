@@ -1,7 +1,7 @@
 """批次 38（B5 第一步）：聊天能引用报告 + 流式 + 长对话截断。
 
 改造前 `/api/client/ai/chat` 的两个硬伤（取证见 `progress_round3.md` B38）：
-- system 提示只有一句「你是云海睿评的AI助手」，**不知道用户在看哪份报告**；
+- system 提示只有一句「你是 Performance Eval Agent 的 AI 助手」，**不知道用户在看哪份报告**；
 - `db.query(AiMessage)...all()` 把整段对话全发给模型，长对话既贵又挤占窗口。
 
 这组用例钉住：

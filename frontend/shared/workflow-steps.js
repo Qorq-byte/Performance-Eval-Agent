@@ -1,4 +1,4 @@
-/* 云海睿评 · 工作流步骤状态（批次 55）
+/* Performance Eval Agent · 工作流步骤状态（批次 55）
  *
  * 为什么单独一个模块：步骤状态原来只有 `completedSteps: Set`，`renderStepList()`
  * 只画 completed / pending 两种。于是「正在运行」这个态只活在两处 DOM 补丁里，

@@ -1,4 +1,4 @@
-/* 云海睿评 · 统一请求层
+/* Performance Eval Agent · 统一请求层
  * 提供：超时 / 指数退避重试（仅幂等 GET）/ 同 URL 并发去重 / 401 自动 refresh 并重放 /
  *      统一错误对象 {code, message, retryable, status, requestId} / 请求 ID 透传。
  */

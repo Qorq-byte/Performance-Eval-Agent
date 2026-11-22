@@ -1,4 +1,4 @@
-/* 云海睿评 · 工作流前端控制器
+/* Performance Eval Agent · 工作流前端控制器
  * client 与 workflow 两个页面共用这一份 SSE 消费与状态观测代码。
  *
  * 能力：

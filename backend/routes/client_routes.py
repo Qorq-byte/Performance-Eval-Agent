@@ -86,7 +86,7 @@ def _get_or_create_conversation(conversation_id, user_id, db):
     return conv, conv.id
 
 
-BASE_SYSTEM_PROMPT = "你是云海睿评的AI助手，专门帮助用户进行绩效评价相关的工作。请用中文回答。"
+BASE_SYSTEM_PROMPT = "你是 Performance Eval Agent 的 AI 助手，专门帮助用户进行绩效评价相关的工作。请用中文回答。"
 
 
 def _build_chat_messages(conversation_id, db, context_text: str = "") -> list:

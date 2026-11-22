@@ -1,6 +1,6 @@
 <div align="center">
 
-# Yunhai Ruiping · AI_Grade
+# Performance Eval Agent
 
 **Weeks of performance-evaluation paperwork, compressed into one conversation**
 
@@ -14,7 +14,7 @@ resumable, human-supervised pipeline.
 [![MySQL](https://img.shields.io/badge/MySQL-8.0-4479A1?logo=mysql&logoColor=white)](https://www.mysql.com/)
 [![Python tests](https://img.shields.io/badge/Python_tests-906_passed-brightgreen)](#tests)
 [![JavaScript tests](https://img.shields.io/badge/JavaScript_tests-71_passed-brightgreen)](#tests)
-[![CI](https://github.com/Qorq-byte/AI_Grade/actions/workflows/ci.yml/badge.svg)](https://github.com/Qorq-byte/AI_Grade/actions/workflows/ci.yml)
+[![CI](https://github.com/Qorq-byte/performance-eval-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/Qorq-byte/performance-eval-agent/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
 [English](./README.md) · [简体中文](./README.zh-CN.md)
@@ -31,7 +31,7 @@ resumable, human-supervised pipeline.
 
 ## What this is
 
-**Yunhai Ruiping** targets performance evaluation in finance, audit and legislative settings:
+**Performance Eval Agent** targets performance evaluation in finance, audit and legislative settings:
 project expenditure, whole-of-department, sub-national government operations, special-purpose
 bonds, social-security funds. Upload the source material and the system produces the document
 checklist, core-information extraction, a three-level indicator system, score allocation,
@@ -226,8 +226,8 @@ pretended.**
 
 ```bash
 cp .env.example .env                  # at minimum: one LLM API key + MySQL connection
-docker build -t ai-grade .
-docker run -d --name ai-grade -p 8000:8000 --env-file .env ai-grade
+docker build -t performance-eval-agent .
+docker run -d --name performance-eval-agent -p 8000:8000 --env-file .env performance-eval-agent
 ```
 
 `MYSQL_HOST` in `.env` must be reachable **from inside the container**: use
@@ -246,8 +246,8 @@ Use **Python 3.13** to match CI and MySQL 8.0. The Dockerfile currently declares
 Clone the repository, then create an environment for your platform:
 
 ```bash
-git clone https://github.com/Qorq-byte/AI_Grade.git
-cd AI_Grade
+git clone https://github.com/Qorq-byte/performance-eval-agent.git
+cd performance-eval-agent
 ```
 
 Windows PowerShell:
@@ -283,7 +283,7 @@ Health check (process liveness, not a check that model calls work):
 
 ```bash
 curl http://127.0.0.1:8000/health
-# {"status":"healthy","service":"云海睿评 - AI绩效评价报告生成系统","version":"1.0.0"}
+# {"status":"healthy","service":"Performance Eval Agent","version":"1.0.0"}
 ```
 
 ### Pages
@@ -326,7 +326,7 @@ The full list lives in [`.env.example`](./.env.example); the important ones:
 <summary>Expand the tree</summary>
 
 ```
-AI_Grade/
+performance-eval-agent/
 ├── backend/
 │   ├── agents/
 │   │   ├── performance_agent.py      # 15-node workflow (LangGraph)

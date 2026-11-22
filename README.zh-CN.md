@@ -1,6 +1,6 @@
 <div align="center">
 
-# 云海睿评 · AI_Grade
+# Performance Eval Agent
 
 **把数周的绩效评价工作，压进一次对话**
 
@@ -13,7 +13,7 @@
 [![MySQL](https://img.shields.io/badge/MySQL-8.0-4479A1?logo=mysql&logoColor=white)](https://www.mysql.com/)
 [![Python tests](https://img.shields.io/badge/Python_tests-906_passed-brightgreen)](#测试)
 [![JavaScript tests](https://img.shields.io/badge/JavaScript_tests-71_passed-brightgreen)](#测试)
-[![CI](https://github.com/Qorq-byte/AI_Grade/actions/workflows/ci.yml/badge.svg)](https://github.com/Qorq-byte/AI_Grade/actions/workflows/ci.yml)
+[![CI](https://github.com/Qorq-byte/performance-eval-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/Qorq-byte/performance-eval-agent/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
 [English](./README.md) · [简体中文](./README.zh-CN.md)
@@ -30,7 +30,7 @@
 
 ## 这是什么
 
-**云海睿评**面向财政、审计、人大等绩效评价场景，覆盖项目支出、部门整体、下级政府运行、
+**Performance Eval Agent** 面向财政、审计、人大等绩效评价场景，覆盖项目支出、部门整体、下级政府运行、
 专项债、社保基金等评价类型。上传资料后，系统自动完成资料清单、核心信息提取、
 三级指标体系、分值分配、评分标准、逐项评分、问题诊断、改进建议、综合评价，
 最终组装成可导出的 Word / PDF 报告。
@@ -198,8 +198,8 @@
 
 ```bash
 cp .env.example .env                  # 填入至少一个 LLM API Key 与 MySQL 连接
-docker build -t ai-grade .
-docker run -d --name ai-grade -p 8000:8000 --env-file .env ai-grade
+docker build -t performance-eval-agent .
+docker run -d --name performance-eval-agent -p 8000:8000 --env-file .env performance-eval-agent
 ```
 
 `.env` 里的 `MYSQL_HOST` 必须是**容器内可达**的地址：Windows / macOS 用
@@ -216,8 +216,8 @@ docker run -d --name ai-grade -p 8000:8000 --env-file .env ai-grade
 先克隆仓库并进入目录，再按操作系统创建环境：
 
 ```bash
-git clone https://github.com/Qorq-byte/AI_Grade.git
-cd AI_Grade
+git clone https://github.com/Qorq-byte/performance-eval-agent.git
+cd performance-eval-agent
 ```
 
 Windows PowerShell：
@@ -253,7 +253,7 @@ Windows 也可在环境配置完成后运行 `.\start_backend.ps1` 或 `start_ba
 
 ```bash
 curl http://127.0.0.1:8000/health
-# {"status":"healthy","service":"云海睿评 - AI绩效评价报告生成系统","version":"1.0.0"}
+# {"status":"healthy","service":"Performance Eval Agent","version":"1.0.0"}
 ```
 
 ### 页面入口
@@ -296,7 +296,7 @@ curl http://127.0.0.1:8000/health
 <summary>展开目录树</summary>
 
 ```
-AI_Grade/
+performance-eval-agent/
 ├── backend/
 │   ├── agents/
 │   │   ├── performance_agent.py      # 15 节点工作流（LangGraph 编排）

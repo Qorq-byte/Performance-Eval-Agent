@@ -77,7 +77,7 @@ Content-Type: application/json
 ```json
 {
   "project_name": "测试项目",
-  "file_paths": ["D:/AI_Grade/uploads/xxx.txt"],
+  "file_paths": ["D:/performance-eval-agent/uploads/xxx.txt"],
   "model_name": "deepseek-chat",
   "comparison_mode": "single",
   "temperature_profile": "normal",

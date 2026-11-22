@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="760" height="384" viewBox="0 0 760 384"
      role="img" aria-labelledby="ttl dsc">
-  <title id="ttl">AI_Grade 运行流程</title>
+  <title id="ttl">performance-eval-agent 运行流程</title>
   <desc id="dsc">动态示意图：上传资料后，FastAPI 以流的方式驱动 15 节点的 LangGraph 状态图，
   其中三步会暂停等待人工确认，纯程序校验层检查产出，最终导出为 Word / PDF。</desc>
   <defs>

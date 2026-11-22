@@ -1,6 +1,6 @@
 # 贡献指南
 
-感谢你愿意参与云海睿评。本文说明如何搭建环境、提交改动，以及这个项目对「什么算改好了」的判定标准。
+感谢你愿意参与 Performance Eval Agent。本文说明如何搭建环境、提交改动，以及这个项目对「什么算改好了」的判定标准。
 
 - [行为准则](#行为准则)
 - [开发环境](#开发环境)
@@ -22,8 +22,8 @@
 ## 开发环境
 
 ```bash
-git clone https://github.com/Qorq-byte/AI_Grade.git
-cd AI_Grade
+git clone https://github.com/Qorq-byte/performance-eval-agent.git
+cd performance-eval-agent
 
 python -m venv .venv
 .venv\Scripts\activate            # Windows
@@ -129,7 +129,7 @@ CI 目前尚未配置（见 Roadmap），因此**本地验证结果就是唯一�
 
 ## 报告问题
 
-- 缺陷、功能建议：走 [Issues](https://github.com/Qorq-byte/AI_Grade/issues)，请附复现步骤与日志中的 `request_id`；
+- 缺陷、功能建议：走 [Issues](https://github.com/Qorq-byte/performance-eval-agent/issues)，请附复现步骤与日志中的 `request_id`；
 - 安全漏洞：**不要**公开提 Issue，见 [SECURITY.md](./SECURITY.md)。
 
 提问前请先看 [README](./README.md) 的 **What the program guarantees — and what it does not**

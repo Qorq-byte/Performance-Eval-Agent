@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="760" height="384" viewBox="0 0 760 384"
      role="img" aria-labelledby="ttl dsc">
-  <title id="ttl">AI_Grade runtime flow</title>
+  <title id="ttl">performance-eval-agent runtime flow</title>
   <desc id="dsc">Animated diagram: materials are uploaded, FastAPI streams a 15-node LangGraph state
   graph, three steps pause for human confirmation, pure-program guardrails check the output, and the
   report is exported to Word or PDF.</desc>

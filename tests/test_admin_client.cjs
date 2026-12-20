@@ -65,7 +65,7 @@ function loadAdmin(storage, fetchImpl) {
     const localStorage = storage || memoryStorage({ access_token: 'tok-1' });
     const ctx = {
         console, Promise, Date, JSON, Object, Array, String, Number, Math, RegExp, Error,
-        setTimeout, clearTimeout, URLSearchParams, AbortController, TextDecoder, TextEncoder,
+        setTimeout, clearTimeout, URLSearchParams, AbortController, TextDecoder, TextEncoder, FormData, Headers,
         localStorage, sessionStorage: memoryStorage(),
         fetch: fetchImpl || (async () => response(200, { success: true })),
         document: {
@@ -81,9 +81,12 @@ function loadAdmin(storage, fetchImpl) {
     ctx.window = ctx;
     ctx.history = { replaceState() {} };
     vm.createContext(ctx);
+    // 与管理入口一致，测试真实共享层的鉴权、重放、去重和错误处理。
+    vm.runInContext(fs.readFileSync(path.join(root, 'frontend/shared/config.js'), 'utf8'), ctx);
+    ctx.APP_CONFIG.api.retryBaseDelay = 1;
+    vm.runInContext(fs.readFileSync(path.join(root, 'frontend/shared/api.js'), 'utf8'), ctx);
     vm.runInContext(m[1], ctx);
-    // 重试退避在测试里没意义，压到 1ms
-    ctx.API_RETRY_BASE = 1;
+    ctx.WBApi.onPasswordChangeRequired = () => ctx.showPasswordChangeGate();
     return { ctx, localStorage };
 }
 

@@ -1,12 +1,10 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
+    <link rel="icon" href="/static/shared/mark.svg" type="image/svg+xml">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>管理后台 — Performance Eval Agent</title>
-<!-- 图标库锁版本：原来是 @latest，上游一改名/改目录结构，整页图标就会静默消失
-     （createIcons 的调用被 try/catch 包着，出错也不报）。1.72.0 是当前的 latest。 -->
-<script src="https://unpkg.com/lucide@1.72.0"></script>
 <script>try{if(localStorage.getItem('admin_theme')==='dark')document.documentElement.setAttribute('data-theme','dark')}catch(e){}</script>
 <style>
 :root{--bg:#f8f9fa;--bg-soft:#f7fafc;--card:#fff;--border:#e2e8f0;--border-soft:#f0f0f0;--hover:#edf2f7;--text:#1a202c;--text2:#4a5568;--muted:#718096;--accent:#667eea;--accent-strong:#5a6fd6;--accent-light:#ebf5ff;--success:#48bb78;--success-bg:#f0fff4;--success-fg:#22543d;--success-strong:#2f855a;--warning:#f59e0b;--warning-bg:#fffaf0;--warning-fg:#744210;--danger:#ef4444;--danger-bg:#fff5f5;--danger-fg:#742a2a;--info:#3b82f6;--info-bg:#ebf5ff;--info-fg:#2c5282}
@@ -24,7 +22,7 @@ table{border-collapse:collapse}
 body{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;min-height:100vh}
 .sidebar{width:240px;background:var(--card);border-right:1px solid var(--border);position:fixed;top:0;left:0;height:100vh;overflow-y:auto;z-index:100;display:flex;flex-direction:column}
 .main-content{margin-left:240px;padding:32px;min-height:100vh}
-.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:24px;transition:all .2s}.card:hover{box-shadow:0 4px 12px rgba(0,0,0,.08);transform:translateY(-2px)}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:24px}
 .stat-card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:20px;text-align:center;transition:all .2s}
 .stat-card:hover{box-shadow:0 4px 12px rgba(0,0,0,.08);transform:translateY(-2px)}
 .stat-card .value{font-size:28px;font-weight:700;color:var(--text)}
@@ -42,14 +40,13 @@ body{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSy
 .badge{display:inline-block;padding:2px 10px;border-radius:20px;font-size:.73rem;font-weight:600}
 .badge-success{background:var(--success-bg);color:var(--success-fg)}.badge-warning{background:var(--warning-bg);color:var(--warning-fg)}.badge-danger{background:var(--danger-bg);color:var(--danger-fg)}.badge-info{background:var(--info-bg);color:var(--info-fg)}
 .nav-section{padding:10px 18px 4px;font-size:.7rem;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;font-weight:600}
-.nav-item{display:flex;align-items:center;gap:10px;padding:10px 14px;color:var(--text2);cursor:pointer;transition:all .2s;border-radius:6px;font-size:.875rem;margin:0 6px}
+.nav-item{width:calc(100% - 12px);border:0;background:none;text-align:left;display:flex;align-items:center;gap:10px;padding:10px 14px;color:var(--text2);cursor:pointer;transition:all .2s;border-radius:6px;font-size:.875rem;margin:0 6px}
 .nav-item:hover{background:var(--hover);color:var(--text)}
 .nav-item.active{background:var(--accent-light);color:var(--accent);font-weight:500}
-.nav-item.active .nav-icon{color:var(--accent)}
-.nav-icon{flex-shrink:0;min-width:22px;display:flex;align-items:center;justify-content:center;color:var(--muted)}
-.nav-item.active .nav-icon{color:var(--accent)}
+.nav-item::before{content:"";width:6px;height:6px;background:var(--border);border-radius:50%}
+.nav-item.active::before{background:currentColor}
 .modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;z-index:200}
-.modal{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:28px;min-width:420px;max-width:640px;max-height:80vh;overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,.15)}
+.modal{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:24px;width:min(640px,calc(100vw - 24px));max-height:calc(100dvh - 40px);overflow:auto;overscroll-behavior:contain;box-shadow:0 20px 60px rgba(0,0,0,.15)}
 .modal input,.modal select,.modal textarea{width:100%;padding:9px 11px;background:var(--card);border:1px solid var(--border);border-radius:8px;color:var(--text);font-size:.88rem;margin-bottom:10px;font-family:inherit}
 .modal textarea{min-height:120px;resize:vertical}
 .modal input:focus,.modal select:focus,.modal textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(102,126,234,.1)}
@@ -59,12 +56,17 @@ body{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSy
 .pagination button{padding:5px 14px;border-radius:6px;border:1px solid var(--border);background:var(--card);color:var(--text2);cursor:pointer;font-size:.85rem;transition:.2s}
 .pagination button:hover{background:var(--bg)}
 .pagination button.active{background:var(--accent);color:#fff;border-color:var(--accent)}
-.toast{position:fixed;top:20px;right:20px;padding:12px 20px;border-radius:8px;z-index:300;animation:slideIn .3s ease;font-size:.9rem;max-width:360px;box-shadow:0 4px 12px rgba(0,0,0,.15)}
+#toast-container{position:fixed;top:16px;right:16px;width:min(360px,calc(100vw - 32px));display:grid;gap:8px;z-index:300;pointer-events:none}
+.toast{padding:12px 18px;border-radius:8px;animation:slideIn .25s ease;font-size:.9rem;overflow-wrap:anywhere;box-shadow:0 4px 12px rgba(0,0,0,.15)}
 @keyframes slideIn{from{transform:translateX(100%);opacity:0}to{transform:translateX(0);opacity:1}}
-.toast-success{background:var(--success);color:#fff}.toast-error{background:var(--danger);color:#fff}
-.hidden{display:none!important}
+.toast-success{background:var(--success-bg);color:var(--success-fg);border:1px solid var(--success)}
+.toast-error{background:var(--danger-bg);color:var(--danger-fg);border:1px solid var(--danger)}
+.hidden,[hidden]{display:none!important}
 .toggle-switch{position:relative;display:inline-block;width:44px;height:24px}
-.toggle-switch input{opacity:0;width:0;height:0}
+.toggle-switch{flex-shrink:0}
+.toggle-switch input{opacity:0;position:absolute;inset:0;width:100%;height:100%;cursor:pointer}
+.toggle-switch input:focus-visible+.toggle-slider{outline:3px solid var(--accent);outline-offset:2px}
+.toggle-switch input:disabled+.toggle-slider{opacity:.65;cursor:wait}
 .toggle-slider{position:absolute;cursor:pointer;top:0;left:0;right:0;bottom:0;background:var(--border);border-radius:24px;transition:.3s}
 .toggle-slider:before{content:"";position:absolute;height:18px;width:18px;left:3px;bottom:3px;background:var(--card);border-radius:50%;transition:.3s}
 input:checked+.toggle-slider{background:var(--accent)}input:checked+.toggle-slider:before{transform:translateX(20px)}
@@ -72,7 +74,7 @@ input:checked+.toggle-slider{background:var(--accent)}input:checked+.toggle-slid
 .form-row{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:10px}
 .empty-state{text-align:center;padding:50px 20px;color:var(--muted)}.empty-state svg{margin-bottom:12px;opacity:.3}
 .step-accordion{border:1px solid var(--border);border-radius:8px;margin-bottom:6px;overflow:hidden}
-.step-accordion-header{padding:12px 16px;background:var(--bg);cursor:pointer;display:flex;align-items:center;gap:12px;transition:background .2s;font-weight:500}
+.step-accordion-header{width:100%;border:0;text-align:left;flex-wrap:wrap;padding:12px 16px;background:var(--bg);cursor:pointer;display:flex;align-items:center;gap:12px;transition:background .2s;font-weight:500}
 .step-accordion-header:hover{background:var(--hover)}
 .step-accordion-body{padding:16px;border-top:1px solid var(--border);display:none}.step-accordion-body.open{display:block}
 .kb-preview{white-space:pre-wrap;max-height:80px;overflow:hidden;font-size:.8rem;color:var(--muted)}
@@ -94,58 +96,146 @@ input:checked+.toggle-slider{background:var(--accent)}input:checked+.toggle-slid
 .filter-bar input:focus,.filter-bar select:focus{border-color:var(--accent)}
 .chart-container{position:relative}.chart-container .x-labels{display:flex;justify-content:space-between;margin-top:6px;font-size:.65rem;color:var(--muted)}
 .top-user-bar{display:flex;align-items:center;gap:8px;padding:6px 0}.top-user-bar .rank{width:24px;text-align:center;font-weight:700;color:var(--muted)}.top-user-bar .progress-wrap{flex:1;height:6px;background:var(--border);border-radius:3px;overflow:hidden}.top-user-bar .progress-fill{height:100%;background:var(--accent);border-radius:3px}
+
+/* 后台面板在窄屏换行，宽数据表保留行列关系并在表内滚动。 */
+.mobile-toolbar,#nav-shade{display:none}
+body:has(.modal-overlay){overflow:hidden}
+:focus-visible,.btn:focus-visible,.nav-item:focus-visible,.step-accordion-header:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.main-content:focus{outline:0}
+button:disabled{cursor:not-allowed;opacity:.6}
+button:enabled:hover{cursor:pointer}
+h2,h3,h4{font-weight:600}
+.btn,.pagination button{justify-content:center;min-height:36px}
+.btn-sm{min-height:30px}
+.table-view .btn{margin:2px;white-space:nowrap}
+.table-view{overflow-wrap:normal;word-break:normal}
+.table-view th,.table-view td{white-space:nowrap}
+.table-view td{max-width:25rem;white-space:normal;overflow-wrap:anywhere}
+.table-view td:last-child{min-width:110px}
+.table-view td:not(:last-child){min-width:6rem}
+.table-view td:nth-child(2),.table-view td:nth-child(3){min-width:8rem}
+.workflow-timeline{display:grid;grid-template-columns:repeat(auto-fit,minmax(34px,1fr));gap:6px;margin-bottom:6px}
+.workflow-timeline button{border:0}
+details>summary{cursor:pointer;color:var(--info-fg)}
+
+.table-view td:first-child,.table-view th:first-child{min-width:auto}
+.card,.content-panel,.modal,.stat-card,.main-content{min-width:0;overflow-wrap:anywhere}
+.card,.content-panel,.panel-content,.table-region{overflow-x:auto}
+.main-content :is(input,select,textarea),.modal :is(input,select,textarea){min-width:0;max-width:100%}
+.main-content :is(input,select,textarea):not([type=checkbox]):not([type=radio]){background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:8px 10px}
+.modal input[type=checkbox]{width:auto;margin:0}
+.pagination,.action-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.muted,.field-help{font-size:.83rem;color:var(--text2);line-height:1.65}
+.field-help{margin:4px 0 12px}
+.notice{padding:12px;margin:10px 0;border-radius:8px;white-space:pre-wrap}
+.notice:empty{display:none}
+.notice.info{color:var(--info-fg);background:var(--info-bg)}
+.notice.warning{color:var(--warning-fg);background:var(--warning-bg)}
+.notice.error{color:var(--danger-fg);background:var(--danger-bg)}
+.notice.success{color:var(--success-fg);background:var(--success-bg)}
+.order-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;border:1px solid var(--border);border-radius:7px;margin-bottom:6px;padding:10px}
+.order-row .row-title{flex:1 1 120px}
+.order-row .row-switch{display:inline-flex;align-items:center;gap:6px;font-size:.8rem;color:var(--text2)}
+.prompt-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:8px;margin-bottom:10px}
+.prompt-fields label{display:flex;gap:4px;flex-direction:column;font-size:.82rem;color:var(--text2)}
+.prompt-content{width:100%;min-height:180px;font:.88rem/1.65 monospace;resize:vertical}
+#cleanup-days{width:96px}
+#cleanup-preview{margin-top:18px}
+@media (max-width:1050px){
+    .main-content{padding:20px}
+    .card,.content-panel{padding:16px}
+    .main-content [style*="grid-template-columns:1fr 1fr"]{grid-template-columns:minmax(0,1fr)!important}
+    .main-content [style*="display:flex"],.modal [style*="display:flex"]{flex-wrap:wrap}
+}
+@media (max-width:800px){
+    .main-content{margin-left:0;padding:16px;min-height:calc(100vh - 56px)}
+    .mobile-toolbar{display:flex;align-items:center;gap:16px;position:sticky;top:0;z-index:80;background:var(--card);border-bottom:1px solid var(--border);padding:8px 14px}
+    .mobile-toolbar strong{font-size:.92rem}
+    .sidebar{width:min(285px,86vw);height:100dvh;display:none}
+    .sidebar.nav-open{display:flex}
+    #nav-shade:not([hidden]){display:block;position:fixed;inset:0;background:rgba(0,0,0,.42);z-index:90}
+    body:has(.sidebar.nav-open){overflow:hidden}
+    .page-header{margin-bottom:18px}
+    .page-header h2{font-size:1.25rem}
+    .dashboard-grid{grid-template-columns:repeat(auto-fit,minmax(min(138px,100%),1fr));gap:10px;margin-bottom:16px}
+    .stat-card{padding:12px}
+    .stat-card .value{font-size:1.35rem}
+    .main-content :is(.btn,.pagination button),.modal .btn{min-height:38px}
+    .main-content [style*="display:flex"]>*,.modal [style*="display:flex"]>*{max-width:100%}
+    .modal{padding:16px;max-height:calc(100dvh - 24px)}
+    .step-accordion-header,.step-accordion-body{padding:12px}
+    .step-accordion-header>span:nth-child(2){min-width:55%}
+    .form-row{grid-template-columns:1fr}
+    :focus-visible{scroll-margin:66px 0 18px}
+}
+@media (max-width:520px){
+    .main-content{padding:12px}
+    .card,.content-panel{padding:12px}
+    .main-content [style*="grid-template-columns"]{grid-template-columns:minmax(0,1fr)!important}
+    .table-view td,.table-view th{padding:8px}
+    .order-row .row-title{flex:1 1 60%}
+    .order-row .row-switch{flex-basis:45%}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>
 <body>
 
-<aside class="sidebar">
+<header class="mobile-toolbar">
+    <button type="button" class="btn" id="nav-toggle" aria-controls="admin-sidebar" aria-expanded="false">☰ 菜单</button>
+    <strong id="nav-title">管理后台</strong>
+</header>
+<div id="nav-shade" hidden></div>
+<aside class="sidebar" id="admin-sidebar" aria-label="管理导航">
 <div style="padding:20px 18px;border-bottom:1px solid var(--border)">
     <h1 style="font-size:1.15rem;font-weight:700;color:var(--accent)">⚡ Performance Eval Agent</h1>
     <p style="font-size:0.72rem;color:var(--muted);margin-top:3px">管理员控制面板</p>
 </div>
-<nav style="flex:1;overflow-y:auto;margin-top:8px">
+<nav aria-label="后台功能" style="flex:1;overflow-y:auto;margin-top:8px">
 
 <div class="nav-section">📊 系统总览</div>
-<div class="nav-item active" data-page="dashboard"><i data-lucide="layout-dashboard" style="width:18px;height:18px"></i>仪表盘</div>
+<button type="button" class="nav-item active" data-page="dashboard">仪表盘</button>
 
 <div class="nav-section">🛡️ 客户端管控</div>
-<div class="nav-item" data-page="client-control"><i data-lucide="shield-check" style="width:18px;height:18px"></i>客户端管控中心</div>
-<div class="nav-item" data-page="notifications"><i data-lucide="bell" style="width:18px;height:18px"></i>通知</div>
+<button type="button" class="nav-item" data-page="client-control">客户端管控中心</button>
+<button type="button" class="nav-item" data-page="notifications">通知</button>
 
 <div class="nav-section">👥 用户与资源</div>
-<div class="nav-item" data-page="users"><i data-lucide="users" style="width:18px;height:18px"></i>用户管理</div>
-<div class="nav-item" data-page="models"><i data-lucide="cpu" style="width:18px;height:18px"></i>模型管理</div>
+<button type="button" class="nav-item" data-page="users">用户管理</button>
+<button type="button" class="nav-item" data-page="models">模型管理</button>
 
 <div class="nav-section">📝 内容配置</div>
-<div class="nav-item" data-page="prompts"><i data-lucide="file-code" style="width:18px;height:18px"></i>提示词管理</div>
-<div class="nav-item" data-page="knowledge"><i data-lucide="book-open" style="width:18px;height:18px"></i>知识库</div>
-<div class="nav-item" data-page="templates"><i data-lucide="layout-template" style="width:18px;height:18px"></i>模板管理</div>
-<div class="nav-item" data-page="module-seq"><i data-lucide="list-ordered" style="width:18px;height:18px"></i>模块排序</div>
-<div class="nav-item" data-page="step-config"><i data-lucide="git-branch" style="width:18px;height:18px"></i>步骤配置</div>
-<div class="nav-item" data-page="indicators"><i data-lucide="list-tree" style="width:18px;height:18px"></i>指标类型</div>
+<button type="button" class="nav-item" data-page="prompts">提示词管理</button>
+<button type="button" class="nav-item" data-page="knowledge">知识库</button>
+<button type="button" class="nav-item" data-page="templates">模板管理</button>
+<button type="button" class="nav-item" data-page="module-seq">模块排序</button>
+<button type="button" class="nav-item" data-page="step-config">步骤配置</button>
+<button type="button" class="nav-item" data-page="indicators">指标类型</button>
 
 <div class="nav-section">📈 监控与审计</div>
-<div class="nav-item" data-page="workflows"><i data-lucide="workflow" style="width:18px;height:18px"></i>工作流监控</div>
-<div class="nav-item" data-page="audit"><i data-lucide="file-text" style="width:18px;height:18px"></i>审计日志</div>
-<div class="nav-item" data-page="system-health"><i data-lucide="activity" style="width:18px;height:18px"></i>系统健康</div>
-<div class="nav-item" data-page="file-mgmt"><i data-lucide="folder" style="width:18px;height:18px"></i>文件管理</div>
-<div class="nav-item" data-page="cleanup"><i data-lucide="trash-2" style="width:18px;height:18px"></i>数据清理</div>
+<button type="button" class="nav-item" data-page="workflows">工作流监控</button>
+<button type="button" class="nav-item" data-page="audit">审计日志</button>
+<button type="button" class="nav-item" data-page="system-health">系统健康</button>
+<button type="button" class="nav-item" data-page="file-mgmt">文件管理</button>
+<button type="button" class="nav-item" data-page="cleanup">数据清理</button>
 
 <div class="nav-section">⚙️ 配置</div>
-<div class="nav-item" data-page="settings"><i data-lucide="settings" style="width:18px;height:18px"></i>系统设置</div>
+<button type="button" class="nav-item" data-page="settings">系统设置</button>
 
 </nav>
 <div style="padding:12px 18px;border-top:1px solid var(--border)">
-    <div class="nav-item" id="theme-btn"><i data-lucide="moon" style="width:18px;height:18px"></i><span id="theme-label">暗色模式</span></div>
-    <div class="nav-item" id="logout-btn"><i data-lucide="log-out" style="width:18px;height:18px"></i>退出登录</div>
+    <button type="button" class="nav-item" id="theme-btn"><span id="theme-label">暗色模式</span></button>
+    <button type="button" class="nav-item" id="logout-btn">退出登录</button>
 </div>
 </aside>
 
-<main class="main-content" id="main-content"></main>
+<main class="main-content" id="main-content" tabindex="-1" aria-label="后台内容" aria-busy="true"></main>
 
-<div id="toast-container"></div>
+<div id="toast-container" role="status" aria-live="polite" aria-atomic="true"></div>
 <div id="modal-container"></div>
 
+<script src="/static/shared/config.js" defer></script>
+<script src="/static/shared/api.js" defer></script>
 <script src="/static/admin/app.js" defer></script>
 
 </body>

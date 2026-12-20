@@ -13,14 +13,16 @@ QUESTION_TEMPLATES = {"default": "关于「{indicator_name}」，您的满意程
 SURVEY_TERMS = ("效益", "满意", "影响", "效果", "质量", "时效", "获得感", "认可", "体验", "便利")
 
 
-def indicator_leaves(indicators):
+def indicator_leaves(indicators, parents=()):
     for indicator in indicators:
+        names = (*parents, indicator.get("name") or "")
         children = (indicator.get("children") or indicator.get("level2_indicators")
                     or indicator.get("level3_indicators") or [])
         if children:
-            yield from indicator_leaves(children)
+            yield from indicator_leaves(children, names)
         else:
-            yield indicator
+            # 与工作流读取旧检查点时的路径 ID 一致，避免每次打开都提示指标变动。
+            yield indicator if indicator.get("id") else {**indicator, "id": "_".join(names)}
 
 
 def _question_key(name):
@@ -84,6 +86,7 @@ class QuestionnaireGenerator:
                 "scale_levels": list(self.scale_levels),
                 "question_type": "likert",
                 "created_by": "system",
+                "required": True,
             })
         return questions
 
@@ -125,11 +128,11 @@ class QuestionnaireGenerator:
 
         for q in questions:
             lines.append(f"**{q.get('index', '')}. {q.get('question_text', q.get('question', ''))}**")
-            if q["question_type"] == "likert":
-                levels = q.get("scale_levels", [])
-                lines.append(f"  {' | '.join(levels)} |")
+            if q.get("question_type", "likert") in ("likert", "single_choice", "multiple_choice"):
+                levels = q.get("scale_levels") or q.get("options") or DEFAULT_LIKERT_LEVELS
+                lines.append("  " + " | ".join(map(str, levels)))
             else:
-                lines.append(f"  [请填写：______________________]")
+                lines.append("  [请填写：______________________]")
             lines.append("")
 
         lines.append(f"\n*共 {len(questions)} 题*")

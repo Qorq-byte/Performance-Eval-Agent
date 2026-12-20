@@ -119,7 +119,27 @@ def build_report_context(values: Optional[dict], project_name: str = "",
                                    "label": "证据", "detail": raw})
     if not issues and not index and not snippets:
         lines.append("【说明】这份报告还没有可引用的章节、问题清单与证据索引。")
-    return {"text": _clip("\n".join(lines), MAX_CONTEXT_CHARS), "references": references}
+    text = _clip("\n".join(lines), MAX_CONTEXT_CHARS)
+    # 只有实际进入提示词的资料可作为此次回答的引用。
+    shown = set(re.findall(r"^- \[([^\]·\n]+)(?:·[^\]\n]+)?\]", text, re.MULTILINE))
+    return {"text": text, "references": [ref for ref in references if ref["id"] in shown]}
+
+
+def file_excerpt(name: str, content: str, query: str, number: int) -> tuple[str, dict]:
+    """按问题定位已解析资料中的一段，返回可核对的字符位置和当前段落。"""
+    from backend.services import retrieval
+
+    windows = _window(0, content[:MAX_REPORT_CHARS], 600)
+    chunks = [{"id": str(i), "source": name, "locator": str(offset), "kind": "file", "text": text}
+              for i, (offset, text) in enumerate(windows)]
+    if not chunks:
+        raise ValueError("资料前段没有可读取的正文，请检查后重新上传")
+    hits = retrieval.build_index(chunks).search(expand_query(query), limit=1)
+    offset, excerpt = windows[int(hits[0][1].id)] if hits else windows[0]
+    location = f"第 {offset + 1}–{offset + len(excerpt)} 字"
+    ref = {"id": f"F{number}", "label": name, "detail": excerpt[:160], "kind": "file",
+           "locator": location, "offset": offset}
+    return f"[F{number}] {name} · {location}\n{excerpt}", ref
 
 
 def _paragraphs(text: str) -> List[Tuple[int, str]]:
@@ -206,7 +226,7 @@ def _corpus(values: dict, max_chars: int):
     report = values.get("final_report") or ""
     if isinstance(report, str) and report.strip():
         heading = ""
-        for index, (offset, text) in enumerate(_blocks(report, max_chars)):
+        for index, (offset, text) in enumerate(_blocks(report[:MAX_REPORT_CHARS], max_chars)):
             first = text.splitlines()[0].strip()
             if HEADING_RE.match(first):
                 heading = first.lstrip("#").strip()[:24]
@@ -221,7 +241,7 @@ def _corpus(values: dict, max_chars: int):
                 break
 
     results = values.get("step_results") or {}
-    for key in sorted(results, key=lambda item: int(item)):
+    for key in sorted((key for key in results if str(key).isdecimal()), key=int):
         if budget >= MAX_REPORT_CHARS:
             break
         item = results[key]
@@ -230,7 +250,7 @@ def _corpus(values: dict, max_chars: int):
             continue
         step = int(key)
         chapter = STEP_META.get(step, {}).get("name", f"步骤{step}")
-        for index, (offset, text) in enumerate(_blocks(content, max_chars)):
+        for index, (offset, text) in enumerate(_blocks(content[:MAX_REPORT_CHARS - budget], max_chars)):
             if budget >= MAX_REPORT_CHARS:
                 break
             chunk_id = f"S{step}P{index}"
@@ -283,6 +303,17 @@ def _normalize(text: str) -> str:
     return re.sub(r"\s+", "", text or "")
 
 
+def _requests_overview(query: str) -> bool:
+    """概括类请求可能没有可检索的关键词。只有明确询问概况才补充报告开头。"""
+    question = _normalize(query).rstrip("。？！.?!")
+    if "报告" in question or "项目" in question:
+        return bool(re.search(r"概括|概述|总结|归纳|提炼|介绍|要点|概况|摘要|主要内容", question))
+    return bool(re.fullmatch(
+        r"(?:请|麻烦)?(?:帮我)?(?:简单|简要)?(?:概括|概述|总结|归纳|提炼|介绍)"
+        r"(?:一下|下)?(?:主要情况|基本情况|主要内容|核心内容|要点|重点)?", question,
+    ))
+
+
 def retrieve_chapter_snippets(values: Optional[dict], query: str,
                               limit: int = MAX_SNIPPETS,
                               max_chars: int = MAX_SNIPPET_CHARS) -> List[Dict]:
@@ -322,6 +353,13 @@ def retrieve_chapter_snippets(values: Optional[dict], query: str,
         })
         if len(picked) >= limit:
             break
+    final = values.get("final_report")
+    if (isinstance(final, str) and final.strip() and _requests_overview(query)
+            and not any(s["id"].startswith("R") for s in picked)):
+        picked.insert(0, {"id": "R0", "step": None, "chapter": "报告正文", "locator": "开头",
+                          "label": "报告·开头", "offset": len(final) - len(final.lstrip()),
+                          "text": _clip(final.strip(), max_chars), "score": 0.0})
+        picked = picked[:limit]
     return picked
 
 

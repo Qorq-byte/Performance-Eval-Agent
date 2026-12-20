@@ -1,0 +1,33 @@
+/* 工作台和独立页共用工具箱表单结构，颜色由各入口提供。 */
+.score-table { width: 100%; margin-top: 14px; border-collapse: collapse; font-size: 0.85rem; }
+.score-table td, .score-table th { text-align: end; padding: 8px 4px; border-bottom: 1px solid var(--border); }
+.score-table th:first-child { text-align: start; }
+.score-table td, .score-table th:not(:first-child) { white-space: nowrap; }
+#score-summary-content { overflow-x: auto; }
+#score-chart { margin: 16px 0 0; }
+.score-bar { display: grid; grid-template-columns: 1fr 2fr 1fr; align-items: center; gap: 6px; font-size: 0.85rem; margin: 6px 0; }
+.score-bar progress { accent-color: var(--accent); width: 100%; }
+.score-bar span:last-child { text-align: end; }
+#indicator-list { max-height: 55vh; overflow-y: auto; margin-bottom: 8px; }
+.tree-row, label.deduction { display: flex; align-items: center; gap: 8px; padding: 8px 6px; border-bottom: 1px solid var(--border); }
+.tree-row > span, .deduction > span { flex: 1; font-size: 0.9rem; }
+.tree-level-1 { color: var(--accent); font-weight: 600; background: var(--bg); }
+.tree-level-2 { padding-left: 18px; font-weight: 600; }
+.tree-level-3 { padding-left: 30px; }
+.deduction .muted { display: block; }
+.section-row[draggable="true"] { cursor: grab; }
+.section-row button { min-width: 36px; }
+.muted { color: var(--muted); font-size: 0.85rem; }
+.panel-actions, .section-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
+.section-row { padding: 8px; background: var(--bg); border-radius: 8px; }
+.section-row label { flex: 1 1 150px; }
+.two-col, .score-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.score-controls { margin-top: 8px; align-items: end; grid-template-columns: 110px 1fr auto; }
+.score-controls label { font-size: 0.8rem; }
+#score-rows { min-width: 0; border: 0; max-height: 58vh; overflow-y: auto; }
+.score-item { background: var(--bg); padding: 12px; border-radius: 8px; margin: 8px 0; }
+.score-analysis { white-space: pre-wrap; font-size: 0.85rem; }
+.score-analysis:not(:empty) { margin-top: 8px; }
+@media (max-width: 720px) {
+    .two-col, .score-controls { grid-template-columns: minmax(0, 1fr); }
+}

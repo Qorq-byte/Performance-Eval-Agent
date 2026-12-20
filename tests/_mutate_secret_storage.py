@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-PY = ".venv/Scripts/python"
+PY = sys.executable
 TARGET_TESTS = "tests/test_secret_storage.py"
 BOX = "backend/services/secret_box.py"
 ADMIN = "backend/routes/admin_routes.py"
@@ -87,18 +87,18 @@ MUTATIONS = [
      """    return True"""),
     ("新建模型时明文落库",
      ADMIN,
-     """        api_key=encrypt_secret(req.api_key), api_base_url=req.api_base_url, is_enabled=req.is_enabled,""",
+     """        api_key=_stored_key(req.api_key), api_base_url=req.api_base_url, is_enabled=req.is_enabled,""",
      """        api_key=req.api_key, api_base_url=req.api_base_url, is_enabled=req.is_enabled,"""),
     ("更新模型时明文落库",
      ADMIN,
      """        if req.api_key != SECRET_MASK:
-            model.api_key = encrypt_secret(req.api_key)""",
+            model.api_key = _stored_key(req.api_key)""",
      """        model.api_key = req.api_key"""),
     ("更新时不识别掩码回传（真密钥被 ******** 冲掉）",
      ADMIN,
      """        if req.api_key != SECRET_MASK:
-            model.api_key = encrypt_secret(req.api_key)""",
-     """        model.api_key = encrypt_secret(req.api_key)"""),
+            model.api_key = _stored_key(req.api_key)""",
+     """        model.api_key = _stored_key(req.api_key)"""),
     ("列表接口直接返回库里原值",
      ADMIN,
      """                "model_id": m.model_id, "api_key": mask_secret(m.api_key),

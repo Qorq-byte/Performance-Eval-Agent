@@ -1,55 +1,83 @@
-"""变异检验：批次 49——前端 DOM 契约检查本身是否有效。
-
-做法是故意把 `index.html` / `app.js` 改坏三处，确认契约检查会红：
-引用不存在的 id / 事件函数未定义 / 标记里重复 id。
-脚本会原样还原文件。
-"""
-import subprocess
+"""在内存副本中逐项破坏页面接线，只有对应的前端契约断言失败才算检出。"""
+import runpy
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
-PY = ".venv/Scripts/python.exe"
-TESTS = [PY, "-m", "pytest", "tests/test_frontend_contract.py", "-q", "-x", "--no-header",
-         "-p", "no:cacheprovider"]
+TEST = Path(__file__).resolve().with_name("test_frontend_contract.py")
 
-HTML = "frontend/client/index.html"
-JS = "frontend/client/app.js"
-
+# 页面文件、原文、变异文本、期望暴露问题的具体检查及参数。
 MUTATIONS = [
-    ("引用了不存在的 id", JS,
-     "document.getElementById('chatMessages')",
-     "document.getElementById('chatMessagesX')"),
-    ("事件函数未定义", JS,
-     "function selectCandidate(sn,model){",
-     "function selectCandidateX(sn,model){"),
-    ("标记里出现重复 id", HTML,
-     'id="wfFileZone"',
-     'id="wfLayout"'),
+    ("client/chat.js", "byId('chatMessages')", "byId('chatMessagesX')",
+     "test_every_referenced_id_exists", "client"),
+    ("client/step-editor.js", "function selectCandidate(", "function selectCandidateX(",
+     "test_delegated_actions_resolve_to_real_functions", "client"),
+    ("client/index.html", 'id="wfFileZone"', 'id="wfLayout"',
+     "test_markup_has_no_duplicate_ids", "client"),
+    ("login/index.html", 'onfocus="onFieldFocus()"', 'onfocus="onFieldFocus();missingFocusHandler()"',
+     "test_inline_handlers_are_defined", "login"),
+    ("client/index.html", '/static/client/workspace.css', '/static/client/missing.css',
+     "test_local_assets_and_dependency_order", "client"),
+    ("index.html", '/static/shared/mark.svg', '/static/shared/missing.svg',
+     "test_local_assets_and_dependency_order", "home"),
+    ("client/index.html", '<script src="/static/client/surveys.js"></script>', '',
+     "test_local_assets_and_dependency_order", "client"),
+    ("index.html", 'aria-controls="mobileSheet"', 'aria-controls="missingSheet"',
+     "test_form_labels_and_aria_targets", "home"),
+    ("workflow/index.html", 'id="dropzone" tabindex="0"', 'id="dropzone" tabindex="-1"',
+     "test_buttons_have_names_and_keyboard_activation", "workflow"),
+    ("index.html", 'role="dialog" aria-label="移动导航"', 'role="dialog"',
+     "test_dialog_titles_and_keyboard_bindings"),
+    ("client/surveys.js", "click('qRefresh',", "click('qOther',",
+     "test_buttons_have_names_and_keyboard_activation", "client"),
+    ("workflow/tools.js", "questionnaire?allow_unpublished=true", "questionnaire",
+     "test_opening_a_questionnaire_never_regenerates_it"),
+    ("client/step-editor.js", "['模板库','openTemplateLibrary']", "['模板库','missingLibrary']",
+     "test_workspace_tabs_shortcuts_and_step_tools"),
+    ("admin/app.js", "'models':loadModels", "'models':missingModels",
+     "test_admin_navigation_and_loaders_match"),
 ]
 
-# 脚本抽离后，一部分变异点落在 app.js 上 —— 按目标文件分别保存原文再还原
-ORIGINALS = {path: Path(path).read_text(encoding="utf-8") for path in (HTML, JS)}
-failures = []
-try:
-    for name, path, old, new in MUTATIONS:
-        source = ORIGINALS[path]
-        if old not in source:
-            failures.append(f"{name}: 变异点未找到")
-            print(f"跳过  {name}   （变异点未找到）")
-            continue
-        Path(path).write_text(source.replace(old, new, 1), encoding="utf-8")
-        try:
-            result = subprocess.run(TESTS, capture_output=True, text=True)
-            line = [item for item in result.stdout.splitlines() if "passed" in item or "failed" in item]
-            caught = result.returncode != 0
-            print(f"{'抓住' if caught else '漏掉'}  {name}   {line[-1] if line else ''}")
-            if not caught:
-                failures.append(name)
-        finally:
-            Path(path).write_text(source, encoding="utf-8")
-finally:
-    for path, text in ORIGINALS.items():
-        Path(path).write_text(text, encoding="utf-8")
 
-print("\n还原完成，漏掉的变异：", failures or "无")
-sys.exit(1 if failures else 0)
+def load_contract(sources):
+    """仅替换读入的源码，真实项目、临时目录和其他测试进程都不会被修改。"""
+    read_text = Path.read_text
+    frontend = TEST.parent.parent / "frontend"
+
+    def read_copy(file, *args, **kwargs):
+        if not file.is_relative_to(frontend):
+            return read_text(file, *args, **kwargs)
+        name = file.relative_to(frontend).as_posix()
+        if name not in sources:
+            sources[name] = read_text(file, *args, **kwargs)
+        return sources[name]
+
+    with patch.object(Path, "read_text", read_copy):
+        return runpy.run_path(str(TEST))
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("变异检验需要启用 Python 断言。")
+    sources = {}
+    baseline = load_contract(sources)
+    failures = []
+    for path, original, damaged, case, *args in MUTATIONS:
+        baseline[case](*args)
+        source = sources[path]
+        if original not in source:
+            failures.append(f"{path} 缺少变异点 {original}")
+            continue
+        modified = load_contract({**sources, path: source.replace(original, damaged, 1)})
+        try:
+            modified[case](*args)
+        except AssertionError:
+            print(f"检出 {path} {original}")
+        else:
+            failures.append(f"{path} {case} 未能检出 {original}")
+    print(f"检出 {len(MUTATIONS) - len(failures)} / {len(MUTATIONS)}", *failures, sep="\n")
+    return int(bool(failures))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

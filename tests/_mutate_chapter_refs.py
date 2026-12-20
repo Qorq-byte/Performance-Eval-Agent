@@ -7,12 +7,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-PY = ".venv/Scripts/python.exe"
+PY = sys.executable
 TESTS = [PY, "-m", "pytest", "tests/test_chat_context.py", "-q", "-x", "--no-header",
          "-p", "no:cacheprovider"]
 
 SERVICE = "backend/services/chat_context.py"
-ROUTES = "backend/routes/client_routes.py"
+SESSIONS = "backend/services/chat_sessions.py"
 
 MUTATIONS = [
     ("不检索章节（上下文只剩问题清单）", SERVICE,
@@ -27,12 +27,11 @@ MUTATIONS = [
      '            "locator": info["locator"], "offset": info["offset"],',
      '            "locator": info["locator"], "offset": 0,'),
     ("引用标签不可定位（只剩一个「引用」）", SERVICE,
-     '                "label": f"步骤{snippet[\'step\']}·{snippet[\'locator\']}",',
-     '                "label": "引用",'),
-    ("路由不把用户问题传给检索", ROUTES,
-     '    return chat_context.build_report_context(values, record.project_name or "",\n'
-     '                                               query=req.message or "")',
-     '    return chat_context.build_report_context(values, record.project_name or "", query="")'),
+     '                              "label": f"步骤{step}·第{index + 1}段"}',
+     '                              "label": "引用"}'),
+    ("对话不把用户问题传给检索", SESSIONS,
+     '        report = chat_context.build_report_context(values, name or "", query=question)',
+     '        report = chat_context.build_report_context(values, name or "", query="")'),
     ("章节名不填（片段没有出处）", SERVICE,
      '        chapter = STEP_META.get(step, {}).get("name", f"步骤{step}")',
      '        chapter = ""'),
@@ -59,9 +58,9 @@ try:
             print(f"跳过  {name}   （变异体语法错误）")
             continue
         Path(path).write_text(mutated, encoding="utf-8")
-        result = subprocess.run(TESTS, capture_output=True, text=True)
+        result = subprocess.run(TESTS, capture_output=True, text=True, encoding="utf-8", errors="replace")
         line = [item for item in result.stdout.splitlines() if "passed" in item or "failed" in item]
-        caught = result.returncode != 0
+        caught = result.returncode == 1 and any(" failed" in summary for summary in line)
         print(f"{'抓住' if caught else '漏掉'}  {name}   {line[-1] if line else ''}")
         if not caught:
             failures.append(name)

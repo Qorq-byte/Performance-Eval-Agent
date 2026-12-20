@@ -18,13 +18,12 @@ MUTATIONS = [
      "    return _retry_on_transient_permission(remove, budget)",
      "    return True"),
     ("列表接口退回裸 open（绕过锁）", "backend/routes/questionnaire_routes.py",
-     """                        backup = PerformanceAgent.load_state_backup(sid)
-                        if not backup:
-                            continue""",
-     """                        with open(os.path.join(backup_dir, fname), "r", encoding="utf-8") as f:
-                            backup = json.load(f)
-                        if not backup:
-                            continue"""),
+     """                backup = PerformanceAgent.load_state_backup(sid)
+                row = _list_row(sid, name, updated, backup)""",
+     """                from json import load
+                with (performance_agent.STATE_BACKUP_DIR / f"{sid}.json").open(encoding="utf-8") as handle:
+                    backup = load(handle)
+                row = _list_row(sid, name, updated, backup)"""),
 ]
 
 files = {path: open(path, encoding="utf-8").read() for _, path, _, _ in MUTATIONS}

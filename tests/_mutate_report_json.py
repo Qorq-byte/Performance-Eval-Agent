@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-PY = ".venv/Scripts/python"
+PY = sys.executable
 TARGET_TESTS = "tests/test_report_no_raw_json.py"
 
 AGENT = "backend/agents/performance_agent.py"
@@ -52,34 +52,18 @@ MUTATIONS = [
         state["step7_prose"] = prose""",
      """        state["step7_scores_json"] = ""
         state["step7_prose"] = content"""),
-    ("组装第四章退回原始全文（报告里又是裸 JSON）",
-     AGENT,
-     """        if key == "indicator_analysis":
-            prose = (state.get("step7_prose") or "").strip()
-            if prose:
-                return prose
-        return state.get(key)""",
-     """        return state.get(key)"""),
-    ("没有正文时不清空章节（回退被删）",
-     AGENT,
-     """        if key == "indicator_analysis":
-            prose = (state.get("step7_prose") or "").strip()
-            if prose:
-                return prose""",
-     """        if key == "indicator_analysis":
-            prose = (state.get("step7_prose") or "").strip()
-            return prose"""),
-    ("路由组装不用正文（values 路径）",
-     REPORT,
-     """        ("四、指标得分及分析", _chapter_from_values(values, "indicator_analysis")),""",
-     """        ("四、指标得分及分析", values.get("indicator_analysis")),"""),
-    ("备份组装忽略 step7_prose",
-     REPORT,
-     """        if step_num == "7":
-            # 第四章只拼正文：不带这一步，报告里就会出现整段评分 JSON（批次 22）
-            content = (backup.get("step7_prose") or "").strip() or content""",
-     """        if False:
-            content = content"""),
+    ("组装第四章退回原始全文（报告里又是裸 JSON）", "backend/services/report_sections.py",
+     "    if field == \"indicator_analysis\":",
+     "    if False:"),
+    ("没有正文时不清空章节（回退被删）", "backend/services/report_sections.py",
+     "        if not prose and text:",
+     "        if not prose:\n            return \"\"\n        if text and not prose:"),
+    ("路由组装不用正文（values 路径）", "backend/services/report_sections.py",
+     "        text = chapter_text(state, field, snapshot=snapshot)",
+     "        text = state.get(field, \"\") if not snapshot else chapter_text(state, field, snapshot=True)"),
+    ("备份组装忽略 step7_prose", "backend/services/report_sections.py",
+     "        prose = (state.get(\"step7_prose\") or \"\").strip()",
+     "        prose = text if snapshot else (state.get(\"step7_prose\") or \"\").strip()"),
     ("人工改完步骤 7 不重算正文（报告还是旧内容）",
      ROUTES,
      """        if step == 7:

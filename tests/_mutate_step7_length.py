@@ -9,16 +9,19 @@ import subprocess
 import sys
 from pathlib import Path
 
-PY = ".venv/Scripts/python"
-TARGET_TESTS = ("tests/test_step7_output_length.py tests/test_step7_prompt_discipline.py")
+TESTS = [sys.executable, "-m", "pytest", "tests/test_step7_output_length.py",
+         "tests/test_step7_prompt_discipline.py", "-x", "-q", "--no-header", "-p", "no:cacheprovider"]
 
 # (说明, 文件, 原文, 替换)
 MUTATIONS = [
     ("DeepSeek 又不认预算（去掉 extra_body，只剩 max_completion_tokens）",
      "backend/agents/performance_agent.py",
-     '        if get_model_provider(model_name) == "deepseek":\n'
-     '            kwargs["extra_body"] = {"max_tokens": budget}',
-     '        if False:\n            kwargs["extra_body"] = {"max_tokens": budget}'),
+     '                return llm.bind(extra_body={**extra, "max_tokens": budget})',
+     '                return llm.bind(max_tokens=budget)'),
+    ("沿用实例默认上限，引入冲突的双预算字段",
+     "backend/agents/performance_agent.py",
+     '                    llm = llm.model_copy(update={"max_tokens": None})',
+     '                    pass'),
     # 批次 21 把预算表从 {7: 6000} 扩到 {5: 8000, 6: 6000, 7: 6000}，
     # 这两条锚点跟着搬家；判据不变，仍是「量过的步才有预算、值不能被悄悄改小」。
     ("步骤 7 的预算退回全局 4000（等于没给这步留空间）",
@@ -31,8 +34,8 @@ MUTATIONS = [
      "STEP_OUTPUT_BUDGETS = {5: 8000, 6: 6000, 7: 6000, 8: 6000}"),
     ("调用时不用带预算的实例（前面的 bind 白做）",
      "backend/agents/performance_agent.py",
-     "        llm = self._llm_for_step(step_number)",
-     "        llm = self.base_agent.llm"),
+     "                    llm = self._llm_for_step(step_number, model)",
+     "                    llm = self.base_agent.llm"),
     ("截断永不记账（finish_reason 判定反转）",
      "backend/agents/performance_agent.py",
      "        if finish_reason not in TRUNCATION_FINISH_REASONS:",
@@ -76,6 +79,10 @@ MUTATIONS = [
 paths = sorted({path for _, path, _, _ in MUTATIONS})
 originals = {path: Path(path).read_text(encoding="utf-8") for path in paths}
 failures = []
+baseline = subprocess.run(TESTS, capture_output=True, text=True, encoding="utf-8", errors="replace")
+if baseline.returncode:
+    print(baseline.stdout, baseline.stderr)
+    sys.exit("基线测试失败，请先检查隔离副本")
 
 
 def compile_ok(path):
@@ -95,14 +102,12 @@ try:
             continue
         Path(path).write_text(originals[path].replace(old, new, 1), encoding="utf-8")
         if not compile_ok(path):
+            failures.append(f"{name}: 变异体语法错误")
             Path(path).write_text(originals[path], encoding="utf-8")
             continue
-        result = subprocess.run(
-            [PY, "-m", "pytest", *TARGET_TESTS.split(), "-q", "--no-header",
-             "-p", "no:cacheprovider"],
-            capture_output=True, text=True)
+        result = subprocess.run(TESTS, capture_output=True, text=True, encoding="utf-8", errors="replace")
         line = [item for item in result.stdout.splitlines() if "passed" in item or "failed" in item]
-        caught = result.returncode != 0
+        caught = result.returncode == 1 and " failed" in result.stdout
         print(f"{'抓住' if caught else '漏掉'}  {name}   {line[-1] if line else ''}")
         if not caught:
             failures.append(name)

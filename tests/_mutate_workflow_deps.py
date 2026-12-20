@@ -7,7 +7,7 @@
 import subprocess
 import sys
 
-PY = ".venv/Scripts/python.exe"
+PY = sys.executable
 TESTS = [PY, "-m", "pytest",
          "tests/test_engineering_regressions.py", "tests/test_consistency_export_gate.py",
          "tests/test_b7_enablement.py", "tests/test_route_split_34.py",
@@ -32,9 +32,9 @@ MUTATIONS = [
     ("运行中也允许改指标 / 步骤", DEPS,
      "    if session_id in _shared_state._WORKFLOW_PROGRESS and updates.keys() & {",
      "    if False and updates.keys() & {"),
-    ("状态不落盘（只改内存）", DEPS,
-     "    PerformanceAgent.update_state_backup(session_id, persisted)",
-     "    pass"),
+    ("状态不落盘（只改内存）", "backend/routes/_workflow_deps.py",
+     "        PerformanceAgent.update_state_backup(session_id, _serializable_updates(updates))",
+     "        pass"),
     ("导出闸门关掉（缺章也照导）", EXPORT,
      "        if not request.force:",
      "        if False:"),
@@ -47,8 +47,8 @@ MUTATIONS = [
     ("导出不看幂等缓存（连点三次渲染三次）", EXPORT,
      "    cached_path = export_cache.lookup(key, content_hash)",
      "    cached_path = None"),
-    ("下载不做路径穿越检查", EXPORT,
-     '    if safe_name != file_name or Path(safe_name).suffix.lower() not in {".pdf", ".docx"}:',
+    ("下载不做路径穿越检查", "backend/routes/export_routes.py",
+     "    if (safe_name != file_name or safe_name.startswith(\"render-tmp-\")\n            or Path(safe_name).suffix.lower() not in {\".pdf\", \".docx\"}):",
      "    if False:"),
 ]
 

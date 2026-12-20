@@ -5,7 +5,7 @@
 import subprocess
 import sys
 
-PY = ".venv/Scripts/python.exe"
+PY = sys.executable
 TARGET = [PY, "-m", "pytest", "tests/test_b7_enablement.py", "tests/test_llm_resilience.py",
           "-q", "--no-header", "-p", "no:cacheprovider"]
 
@@ -27,15 +27,15 @@ MUTATIONS = [
     ("备选上限放到 3", ADMIN,
      '    if len(cleaned) > 2:\n        raise HTTPException(status_code=400, detail="备选模型最多 2 个")',
      '    if len(cleaned) > 3:\n        raise HTTPException(status_code=400, detail="备选模型最多 2 个")'),
-    ("写备选时覆盖掉其它系统设置", ADMIN,
-     '    current = {}\n    if cfg.api_base_url:',
-     '    current = {}\n    if False:'),
-    ("导出件不追加降级标注", EXPORT,
-     "            note = _fallback_note(_get_workflow_values(session_id))",
-     '            note = ""'),
-    ("标注把主模型也算成降级", EXPORT,
-     '        if item.get("outcome") != "ok" or item.get("model") == primary:',
-     '        if item.get("outcome") != "ok":'),
+    ("写备选时覆盖掉其它系统设置", "backend/services/model_registry.py",
+     "    current[key] = value",
+     "    current = {key: value}"),
+    ("导出件不追加降级标注", "backend/routes/export_routes.py",
+     "        note = _safe_fallback_note(session_id)",
+     "        note = \"\""),
+    ("标注把主模型也算成降级", "backend/routes/export_routes.py",
+     "or item.get(\"model\") == primary:",
+     ":"),
     ("标注不去重（同一步重复列）", EXPORT,
      "        if pair not in hits:\n            hits.append(pair)",
      "        hits.append(pair)"),

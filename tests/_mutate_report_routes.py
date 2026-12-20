@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-PY = ".venv/Scripts/python.exe"
+PY = sys.executable
 TESTS = [PY, "-m", "pytest", "tests/test_report_routes.py", "tests/test_route_split_35.py",
          "-q", "-x", "--no-header", "-p", "no:cacheprovider"]
 
@@ -24,21 +24,21 @@ MUTATIONS = [
     ("保存报告不写库（只改内存）", REPORT,
      "        record.final_report = content",
      "        pass"),
-    ("组装报告不落盘（刷新又变回旧报告）", REPORT,
-     "        _save_report(req.session_id, full_report, db)",
+    ("组装报告不落盘（刷新又变回旧报告）", "backend/routes/report_routes.py",
+     "        _save_report(req.session_id, full_report, db, revision=req.revision, source=\"assembled\", extra=extra)",
      "        pass"),
-    ("同名模块可以重复添加", REPORT,
-     "        if req.module_key in modules:",
-     "        if False:"),
-    ("删除不存在的模块也返回成功", REPORT,
-     "        if req.module_key not in modules:",
-     "        if False:"),
-    ("章节顺序不持久化", REPORT,
-     '        _persist_state(req.session_id, {"report_section_order": req.sections})',
+    ("同名模块可以重复添加", "backend/routes/report_routes.py",
+     "            if action == \"add\" and key in modules:",
+     "            if False:"),
+    ("删除不存在的模块也返回成功", "backend/routes/report_routes.py",
+     "            if key not in modules:\n                raise HTTPException(status_code=404, detail=\"模块不存在\")\n            del modules[key]",
+     "            modules.pop(key, None)"),
+    ("章节顺序不持久化", "backend/routes/report_routes.py",
+     "        _persist_state(req.session_id, {\"report_section_order\": effective,\n                                      \"review_steps\": _review_for_report(values)})",
      "        pass"),
-    ("读取章节顺序时忽略自定义顺序", REPORT,
-     "        if saved_order:",
-     "        if False:"),
+    ("读取章节顺序时忽略自定义顺序", "backend/routes/report_routes.py",
+     "        sections = report_sections.order_for(values)",
+     "        sections = report_sections.order_for({})"),
     ("导出样式不持久化", EXPORT,
      '        _persist_state(req.session_id, {"export_style": style})',
      "        pass"),

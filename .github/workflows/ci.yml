@@ -1,12 +1,9 @@
 name: CI
 
-# 批次 28 = C5。这里只做「不需要外部服务」的三件事：
-#   语法自检 → Python 单测 → 前端共享层单测。
-#
-# 故意**不放**进来：test_all_apis.py / wf_e2e.py / frontend_e2e_check.py /
-# tests/rag_eval。它们要真实 MySQL + 真实模型 + 8000 端口，放进 CI 会变成随机红，
-# 红了三次之后大家就开始忽略 CI —— 那比没有 CI 更糟。
-# 这些检查的手动跑法写在 README 的「验证」一节。
+# CI 只用固定样本、临时 SQLite 和回环 HTTP 服务。隔离执行器创建测试账号与数据目录。
+# 生产凭据、外部模型、独立部署的后端和本机 MySQL 都不参与。
+permissions:
+  contents: read
 
 on:
   push:
@@ -24,10 +21,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      # 测试全部走 sqlite 夹具，这里显式指向一个不存在的 MySQL，
-      # 好让「偷偷连了真库」的用例在 CI 上立刻暴露，而不是在别人机器上才炸
+      # 单测使用临时 SQLite，误用默认 MySQL 连接时立即暴露。
       MYSQL_HOST: 127.0.0.1
       MYSQL_PORT: "1"
+      PYTHON_DOTENV_DISABLED: "1"
+      LANGCHAIN_TRACING_V2: "false"
+      HF_HUB_OFFLINE: "1"
       PYTHONIOENCODING: utf-8
       PYTHONUTF8: "1"
 
@@ -49,9 +48,18 @@ jobs:
       - name: Python 单测
         run: python -m pytest tests -q --ignore=tests/rag_eval
 
+      - name: 检查项目检索基线
+        run: python -m tests.rag_eval.run --check
+
+      - name: 检查聊天上下文基线与关闭检索的对照组
+        run: python -m tests.chat_eval.run --control --check
+
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      - name: 前端共享层单测
+      - name: 前端单测
         run: node --test tests/test_*.cjs
+
+      - name: 隔离 SQLite 与本机合成模型端到端回放
+        run: python tests/run_isolated_smoke.py --http-provider

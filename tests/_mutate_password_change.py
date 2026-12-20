@@ -7,11 +7,12 @@
 前端两个变异体要用 node 跑 tests/test_shared_frontend.cjs —— 那里的用例
 是真的加载 api.js、喂一个 403 响应、看它到底清不清 token。
 """
+import re
 import subprocess
 import sys
 from pathlib import Path
 
-PY = ".venv/Scripts/python"
+PY = sys.executable
 TARGET_TESTS = "tests/test_force_password_change.py"
 FRONTEND_TESTS = "tests/test_shared_frontend.cjs"
 MW = "backend/middleware/auth_middleware.py"
@@ -88,16 +89,15 @@ MUTATIONS = [
             continue"""),
     ("管理员重置密码后不置位",
      ADMIN_R,
-     """        user.must_change_password = True
-        # 管理员重置口令 → 该用户已登录的会话必须立刻失效（批次 25）
-        user.token_version = int(getattr(user, "token_version", 0) or 0) + 1
-        changed.append("password")""",
-     """        user.token_version = int(getattr(user, "token_version", 0) or 0) + 1
-        changed.append("password")"""),
+     """            set_password(user, req.password)
+            user.must_change_password = True
+            changed.append("password")""",
+     """            set_password(user, req.password)
+            changed.append("password")"""),
     ("管理员建号后不置位",
      AUTH_R,
-     """        user = create_user(db, req.username, req.password, req.phone, must_change_password=True)""",
-     """        user = create_user(db, req.username, req.password, req.phone)"""),
+     """        user = create_user(db, req.username, req.password, req.phone, must_change_password=True, actor=admin)""",
+     """        user = create_user(db, req.username, req.password, req.phone, actor=admin)"""),
     ("自助注册也被强制改密（误伤本人设的口令）",
      AUTH_R,
      """        user = create_user(db, req.username, req.password, req.phone)""",
@@ -141,7 +141,7 @@ def compile_ok(path):
         compile(Path(path).read_text(encoding="utf-8"), path, "exec")
         return True
     except SyntaxError as exc:
-        print(f"  变异体语法错误，跳过：{exc}")
+        print(f"  变异体语法错误 {exc}")
         return False
 
 
@@ -153,22 +153,22 @@ try:
             continue
         Path(path).write_text(originals[path].replace(old, new, 1), encoding="utf-8")
         if path.endswith(".py") and not compile_ok(path):
+            failures.append(f"{name} 变异体语法错误")
             Path(path).write_text(originals[path], encoding="utf-8")
             continue
         if path == APIJS:
             cmd = ["node", "--test", FRONTEND_TESTS]
         else:
-            cmd = [PY, "-m", "pytest", *TARGET_TESTS.split(), "-q", "--no-header",
+            cmd = [PY, "-B", "-m", "pytest", *TARGET_TESTS.split(), "-q", "--no-header",
                    "-p", "no:cacheprovider"]
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if path == APIJS:
-            line = [ln for ln in result.stdout.splitlines() if ln.startswith("# fail")]
-            tail = line[-1] if line else ""
+            failures_re = r"\bfail\s+[1-9]\d*\b"
         else:
-            line = [item for item in result.stdout.splitlines()
-                    if "passed" in item or "failed" in item]
-            tail = line[-1] if line else ""
-        caught = result.returncode != 0
+            failures_re = r"\b[1-9]\d* failed\b"
+        lines = [line for line in result.stdout.splitlines() if re.search(failures_re, line)]
+        caught = result.returncode == 1 and bool(lines)
+        tail = lines[-1] if lines else f"没有用例失败记录，退出码 {result.returncode}"
         print(f"{'抓住' if caught else '漏掉'}  {name}   {tail}")
         if not caught:
             failures.append(name)

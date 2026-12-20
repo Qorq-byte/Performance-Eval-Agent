@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-PY = ".venv/Scripts/python.exe"
+PY = sys.executable
 TESTS = [PY, "-m", "pytest", "tests/test_chat_context.py", "-q", "-x", "--no-header",
          "-p", "no:cacheprovider"]
 
@@ -31,9 +31,8 @@ MUTATIONS = [
      '                              "label": f"报告·{heading or \'正文\'}·第{index + 1}段"}',
      '                              "label": f"第{index + 1}段"}'),
     ("指令不提「标注来源」", SERVICE,
-     '        "回答报告相关问题时，每条结论后用（编号）标注来源，例如（S7P1）、（P1-3-1）、"\n'
-     '        "（INDICATOR_MISSING#1）；没有编号支撑的话不要写成结论。",',
-     '        "",'),
+     '        "回答报告相关问题时，每条结论后用（编号）标注来源；编号必须与上面列出的编号逐字一致，"',
+     '        "回答报告相关问题时，"'),
 ]
 
 originals = {}
@@ -57,9 +56,9 @@ try:
             print(f"跳过  {name}   （变异体语法错误）")
             continue
         Path(path).write_text(mutated, encoding="utf-8")
-        result = subprocess.run(TESTS, capture_output=True, text=True)
+        result = subprocess.run(TESTS, capture_output=True, text=True, encoding="utf-8", errors="replace")
         line = [item for item in result.stdout.splitlines() if "passed" in item or "failed" in item]
-        caught = result.returncode != 0
+        caught = result.returncode == 1 and any(" failed" in summary for summary in line)
         print(f"{'抓住' if caught else '漏掉'}  {name}   {line[-1] if line else ''}")
         if not caught:
             failures.append(name)

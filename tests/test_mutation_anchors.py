@@ -24,7 +24,7 @@ import pytest
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
-ROUTES_PREFIX = "backend/routes/"
+ROUTES_PREFIX = ("backend/routes/", "backend/services/report_sections.py", "backend/services/model_registry.py")
 
 
 def _module_strings(tree: ast.Module) -> dict:
@@ -75,7 +75,7 @@ def _mutations(script: Path) -> list[tuple]:
 
 
 def _route_mutations(script: Path) -> list[tuple[str, str, str]]:
-    """只挑出目标在 backend/routes/ 下的变异体： (说明, 路径, 原文)。"""
+    """检查路由和已抽取的报告、模型服务变异体： (说明, 路径, 原文)。"""
     picked = []
     for entry in _mutations(script):
         if len(entry) < 4:

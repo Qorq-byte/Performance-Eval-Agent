@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-PY = ".venv/Scripts/python.exe"
+PY = sys.executable
 TESTS = [PY, "-m", "pytest", "tests/test_chat_context.py", "-q", "-x", "--no-header",
          "-p", "no:cacheprovider"]
 
@@ -45,9 +45,9 @@ try:
             print(f"跳过  {name}   （变异体语法错误）")
             continue
         Path(path).write_text(mutated, encoding="utf-8")
-        result = subprocess.run(TESTS, capture_output=True, text=True)
+        result = subprocess.run(TESTS, capture_output=True, text=True, encoding="utf-8", errors="replace")
         line = [item for item in result.stdout.splitlines() if "passed" in item or "failed" in item]
-        caught = result.returncode != 0
+        caught = result.returncode == 1 and any(" failed" in summary for summary in line)
         print(f"{'抓住' if caught else '漏掉'}  {name}   {line[-1] if line else ''}")
         if not caught:
             failures.append(name)

@@ -10,15 +10,17 @@
     所有权过滤      _owned_workflows
     状态读写        _get_workflow_values / _persist_state
 
-**只搬代码，不改逻辑**：函数体逐行照抄，唯一的改动是可变状态改成按模块访问
-（`_shared_state.active_workflows`），理由见 `_shared_state.py` 的模块文档。
+写入以会话为单位串行化。步骤修改和评分操作复用相同的复核链。
 
 本模块**不 import 任何路由模块**（有用例守着）：
 `agent_routes` / `export_routes` / `questionnaire_routes` 都从这里拿，谁也不用 import 谁。
 """
 from __future__ import annotations
 
-from typing import Any, Optional
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from threading import RLock
+from typing import Any, Callable, Optional
 
 from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel
@@ -48,15 +50,69 @@ STEP_CONTENT_FIELDS = {
 STEP_DEPENDENTS = {
     1: range(2, 15), 2: range(3, 15), 3: range(4, 15), 4: range(5, 15),
     5: range(6, 15), 6: (7, 8, 9, 10, 11, 14), 7: (8, 9, 10, 11, 14),
-    8: (14,), 9: (10, 11, 14), 10: (11, 14), 11: (14,), 12: (14,), 13: (14,),
+    # 第 11 步直接引用第 8 步经验总结，第 14 步同时使用这两章。
+    8: (11, 14), 9: (10, 11, 14), 10: (11, 14), 11: (14,), 12: (14,), 13: (14,),
 }
+
+
+_edit_locks = tuple(RLock() for _ in range(64))
+
+
+@contextmanager
+def _state_edit(session_id: str):
+    """保护本进程的读取、版本校验与发布。锁内不得 await 或调用模型。"""
+    with _edit_locks[hash(session_id) % len(_edit_locks)]:
+        yield
+
+
+def _revised_steps(values: dict, step: int, content: str, source: str) -> dict:
+    """结构化工具与人工修改都保留可预览、可回滚的原正文。"""
+    results = dict(values["step_results"])
+    previous = results[step]
+    version = previous.get("version", 1)
+    prior_revision = {"version": version, "content": previous.get("content", ""),
+                      "edited_by": previous.get("edited_by", "workflow"),
+                      "updated_at": str(previous.get("updated_at") or previous.get("created_at") or "")}
+    results[step] = {**previous, "content": content, "version": version + 1, "edited_by": source,
+                     "updated_at": datetime.now(timezone.utc).isoformat(),
+                     "revisions": [*previous.get("revisions", []), prior_revision]}
+    return results
 
 
 def _review_after(values, step):
     completed = {int(key) for key in values.get("step_results", {})}
-    return sorted((set(values.get("review_steps", [])) - {step})
+    completed.update(int(key) for key in values.get("completed_steps") or [])
+    if values.get("final_report"):
+        completed.add(14)
+    return sorted(({int(key) for key in values.get("review_steps") or []} - {step})
                   | (completed & set(STEP_DEPENDENTS.get(step, ()))))
 
+
+def _reset_derived(values: dict, step: int, *, preserve_scores: bool = False) -> dict:
+    """保留可审阅的旧正文，剔除失效的计算和自动检查结果。"""
+    updates = {"review_steps": _review_after(values, step), "consistency": {}}
+    if step == 2:
+        updates["effective_data_categorized"] = {}
+    if step == 3 and not preserve_scores:
+        scores = values.get("indicator_score_map") or {}
+        if scores:
+            updates["indicator_score_history"] = [
+                *(values.get("indicator_score_history") or []),
+                {"indicator_system": values.get("indicator_system") or {}, "scores": scores},
+            ]
+        updates.update(
+            indicator_score_map={}, score_disposition={}, score_table="", score_summary={},
+            score_version=(values.get("score_version") or 0) + 1, score_validation={},
+            evaluation_total_score=None, evaluation_grade="", step7_scores_json="",
+            indicator_scores={}, indicator_standards={}, standard_purity={},
+        )
+    if step in (3, 4, 5):
+        updates["step5_coverage"] = {}
+    if step in (3, 4, 5, 6):
+        updates["step6_table"] = {}
+    if step in (9, 10):
+        updates[f"step{step}_critique"] = {}
+    return updates
 
 
 class AgentResponse(BaseModel):
@@ -106,7 +162,10 @@ def _get_workflow_values(session_id: str) -> dict:
     """Read the checkpoint or disk projection, using legacy name-based indicator IDs."""
     workflow = _shared_state.active_workflows.get(session_id)
     snapshot = workflow.get_state({"configurable": {"thread_id": session_id}}) if workflow else None
-    values = dict(getattr(snapshot, "values", {}) or PerformanceAgent.load_state_backup(session_id))
+    try:
+        values = dict(getattr(snapshot, "values", {}) or PerformanceAgent.load_state_backup(session_id))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail="工作流备份读取失败，已保留原文件") from exc
     if not values:
         raise HTTPException(status_code=404, detail="工作流状态不存在")
     if "step_results" in values:
@@ -128,13 +187,38 @@ def _get_workflow_values(session_id: str) -> dict:
     return values
 
 
-def _persist_state(session_id: str, updates: dict) -> None:
-    if session_id in _shared_state._WORKFLOW_PROGRESS and updates.keys() & {"indicator_system", "indicator_score_map", "step_results"}:
-        raise HTTPException(status_code=409, detail="工作流执行中，暂不能修改指标或步骤")
-    workflow = _shared_state.active_workflows.get(session_id)
-    if workflow:
+def _persist_state(session_id: str, updates: dict, *, commit: Callable | None = None) -> None:
+    """先写可恢复的快照，检查点或数据库保存失败时恢复既有版本。"""
+    with _state_edit(session_id):
+        if session_id in _shared_state._WORKFLOW_PROGRESS and updates.keys() & {
+            "indicator_system", "indicator_score_map", "step_results", "final_report",
+        }:
+            raise HTTPException(status_code=409, detail="工作流执行中，暂不能修改指标、步骤或报告")
+        workflow = _shared_state.active_workflows.get(session_id)
         config = {"configurable": {"thread_id": session_id}}
-        workflow.app.update_state(config, updates)
+        before = PerformanceAgent.load_state_backup(session_id)
+        old_graph = None
+        if workflow and commit:
+            old_graph = getattr(workflow.get_state(config), "values", None)
+        PerformanceAgent.update_state_backup(session_id, _serializable_updates(updates))
+        graph_written = False
+        try:
+            if workflow:
+                workflow.app.update_state(config, updates)
+                graph_written = True
+            if commit:
+                commit()
+        except Exception:
+            if before:
+                PerformanceAgent.replace_state_backup(session_id, before)
+            else:
+                PerformanceAgent.delete_state_backup(session_id)
+            if graph_written and old_graph is not None:
+                workflow.app.update_state(config, {k: old_graph.get(k) for k in updates})
+            raise
+
+
+def _serializable_updates(updates: dict) -> dict:
     persisted = dict(updates)
     if "step_results" in updates:
         persisted["step_results"] = {
@@ -142,4 +226,4 @@ def _persist_state(session_id: str, updates: dict) -> None:
                   "updated_at": str(item.get("updated_at", ""))}
             for key, item in updates["step_results"].items()
         }
-    PerformanceAgent.update_state_backup(session_id, persisted)
+    return persisted

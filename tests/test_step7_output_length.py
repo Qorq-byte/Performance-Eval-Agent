@@ -168,7 +168,7 @@ def test_other_steps_get_no_length_clause(monkeypatch):
 
 
 # ═══════════════════════════════════════════════════════
-#  四、输出预算：只有步骤 7 有，且必须走 extra_body
+#  四、步骤 5 至 7 输出预算和模型客户端序列化
 # ═══════════════════════════════════════════════════════
 
 class _Recorder:
@@ -233,8 +233,39 @@ def test_bound_llm_sends_extra_body_for_deepseek(monkeypatch):
     llm = _Recorder()
     agent = _agent(monkeypatch, llm)
     bound = agent._llm_for_step(7)
-    assert bound.bind_kwargs["max_tokens"] == 6000
-    assert bound.bind_kwargs["extra_body"] == {"max_tokens": 6000}
+    assert bound.bind_kwargs == {"extra_body": {"max_tokens": 6000}}
+
+
+@pytest.mark.parametrize("model,expected", [
+    ("deepseek-chat", "max_tokens"),
+    ("gpt-4o", "max_completion_tokens"),
+])
+def test_sdk_sends_one_budget_per_step(monkeypatch, model, expected):
+    """检查最终的 HTTP 请求体，覆盖主模型别名及连续调用时的参数隔离。"""
+    import httpx
+    from langchain_openai import ChatOpenAI
+
+    sent = []
+
+    def record(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "id": "test", "object": "chat.completion", "model": model, "created": 0,
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "完成"}}],
+        })
+
+    with httpx.Client(transport=httpx.MockTransport(record), trust_env=False) as client:
+        llm = ChatOpenAI(model=model, base_url="http://127.0.0.1:1/v1", api_key="offline-synthetic-key",
+                         max_tokens=4000, http_client=client, max_retries=0, extra_body={"probe": True})
+        agent = _agent(monkeypatch, llm, model_name="local-test-alias")
+        for step in (5, 6, 7, 8):
+            agent._llm_for_step(step).invoke("测试")
+        assert llm.max_tokens == 4000 and llm.extra_body == {"probe": True}
+    assert len(sent) == 4
+    for body, budget in zip(sent[:3], (8000, 6000, 6000)):
+        assert {k: v for k, v in body.items() if k in ("max_tokens", "max_completion_tokens")} == {expected: budget}
+        assert body["probe"] is True
+    assert sent[3]["max_completion_tokens"] == 4000 and "max_tokens" not in sent[3]
 
 
 def test_bound_llm_leaves_non_deepseek_alone(monkeypatch):
@@ -256,7 +287,7 @@ def test_invoke_llm_uses_step_budget(monkeypatch):
     llm = _Recorder(content="完成")
     agent = _agent(monkeypatch, llm)
     agent._invoke_llm([{"role": "user", "content": "hi"}], 7, {})
-    assert llm.calls == [{"max_tokens": 6000, "extra_body": {"max_tokens": 6000}}]
+    assert llm.calls == [{"extra_body": {"max_tokens": 6000}}]
 
 
 def test_invoke_llm_keeps_plain_llm_for_other_steps(monkeypatch):

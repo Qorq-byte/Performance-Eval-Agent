@@ -54,6 +54,28 @@ def _raw(backup_dir: Path, session_id: str) -> str:
     return (backup_dir / f"{session_id}.json").read_text(encoding="utf-8")
 
 
+def test_uploaded_file_catalog_survives_restart_without_paths_or_content(backup_dir):
+    files = [
+        {"original_name": r"C:\private\预算.xlsx", "content_length": 18, "content": "private-body"},
+        {"original_name": "/private/验收记录.docx", "file_path": "/private/hidden", "content_length": -100},
+        {"original_name": "验收记录.docx", "content_length": 36, "extra": {"text": "private-extra"}},
+        {"original_name": "../", "content_length": 8}, None, {"file_path": "/private/ignored"},
+    ]
+    agent = PerformanceAgent.__new__(PerformanceAgent)
+    agent._persist_state_backup({"session_id": "catalog", "uploaded_files": files, "raw_text": "private-body"})
+    loaded = PerformanceAgent.load_state_backup("catalog")
+    assert loaded["uploaded_files"] == [
+        {"original_name": "预算.xlsx", "content_length": 18},
+        {"original_name": "验收记录.docx", "content_length": 0},
+        {"original_name": "验收记录.docx", "content_length": 36},
+    ]
+    assert files[0]["content"] == "private-body" and "private" in files[0]["original_name"]
+    assert "private" not in _raw(backup_dir, "catalog")
+    PerformanceAgent.update_state_backup("catalog", {"uploaded_files": files[:1]})
+    assert PerformanceAgent.load_state_backup("catalog")["uploaded_files"] == loaded["uploaded_files"][:1]
+    assert "private" not in _raw(backup_dir, "catalog")
+
+
 def test_body_is_written_once_when_it_matches_an_independent_field(backup_dir):
     """步骤 8 的正文与 experience_summary 是同一段话：磁盘上只该出现一次。"""
     PerformanceAgent.update_state_backup(

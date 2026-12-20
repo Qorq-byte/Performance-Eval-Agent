@@ -165,6 +165,9 @@ class SystemConfig(TypedDict):
     default_model: str
     rag_enabled: bool
     rag_collection_name: str
+    rating_thresholds: Dict[str, float]
+    report_section_order: List[Dict[str, Any]]
+    fallback_models: List[str]
 
 
 # ==================== 主状态 ====================
@@ -181,6 +184,9 @@ class PerformanceState(TypedDict, total=False):
     project_id: Optional[int]
     project_name: str
     project_type: str                   # ProjectTypeEnum
+    perspective: str
+    report_template: str
+    prompt_versions: Dict[str, Any]
     created_at: datetime
 
     # ── 文件管理 ──
@@ -245,13 +251,17 @@ class PerformanceState(TypedDict, total=False):
 
     problems_list: List[Dict[str, Any]]    # Step9: 问题列表 [{"problem": "", "reason": ""}]
     problems_analysis: str                 # Step9: 问题及原因分析全文
+    step9_critique: Dict[str, Any]
+    problems_analysis_pre_critique: str
+    step10_critique: Dict[str, Any]
+    suggestions_pre_critique: str
 
     suggestions: str                       # Step10: 建议内容
     suggestions_list: List[Dict[str, Any]] # Step10: 建议结构化列表
 
     comprehensive_evaluation: str          # Step11: 综合评价分析及结论
     evaluation_grade: str                  # Step11: 评价等级
-    evaluation_total_score: float          # Step11: 总分
+    evaluation_total_score: float | None   # Step11: 待核时没有总分
 
     basic_info: str                        # Step12: 基本情况
     basic_info_modules: Dict[str, str]     # Step12: 各模块内容
@@ -269,8 +279,12 @@ class PerformanceState(TypedDict, total=False):
 
     # ── 前端交互写入的扩展状态（通过update_state持久化） ──
     indicator_score_history: List[Dict[str, Any]]
+    score_version: int                         # 指标树或人工改分的并发版本
+    report_source: str                        # manual / assembled / workflow
+    llm_attempts: List[Dict[str, Any]]
     indicator_score_map: Dict[str, Dict[str, Any]]  # Step7: 逐指标评分
     score_summary: Dict[str, Any]                   # Step11: 评分汇总
+    deductions_confirmed: bool
     confirmed_deduction_points: List[Dict[str, Any]]  # Step9: 已确认扣分点
     manual_problems: List[Dict[str, Any]]            # Step9: 手动添加问题
     logic_verification: str                          # Step10: 逻辑校对结果

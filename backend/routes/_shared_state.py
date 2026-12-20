@@ -13,12 +13,16 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Dict
 
 from fastapi import HTTPException
 
 from backend.agents.performance_agent import PerformanceAgent
 from backend.services import progress_bus
+
+UPLOAD_DIR = Path(__file__).resolve().parents[2] / "uploads"
+MAX_FILE_SIZE = 50 * 1024 * 1024
 
 
 def _validate_session_id(session_id: str) -> None:
@@ -50,3 +54,30 @@ def _published_questionnaire(session_id: str) -> dict:
     if not data.get("questions"):
         raise HTTPException(status_code=404, detail="问卷不存在或尚未生成")
     return data
+
+def release_workflow(session_id: str) -> bool:
+    """由运行线程在离开调用栈后关闭实例。空闲或遗留记录可以立即释放。"""
+    from loguru import logger
+
+    instance = active_workflows.pop(session_id, None)
+    active_workflow_configs.pop(session_id, None)
+    if instance is not None:
+        try:
+            if hasattr(instance, "close"):
+                instance.close()
+        except Exception as exc:
+            logger.warning("释放工作流资源失败 ({})", type(exc).__name__)
+    return instance is not None
+
+
+def request_stop(session_id: str, status: str, message: str) -> bool:
+    """数据库终态已提交。保留仍有线程的进度条目，防止提前删除其数据。"""
+    progress = _WORKFLOW_PROGRESS.get(session_id)
+    if progress and progress.get("cancel") is not None:
+        with progress["publish_lock"]:
+            progress["cancel"].set()
+            progress["status"] = status
+            progress["error_message"] = message
+        return False
+    _WORKFLOW_PROGRESS.pop(session_id, None)
+    return release_workflow(session_id)

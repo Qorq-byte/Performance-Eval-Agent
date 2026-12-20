@@ -26,6 +26,9 @@ DELTA_TTL_SECONDS = 120.0
 
 _lock = threading.RLock()
 _deltas: Dict[str, Deque[Tuple[float, int, str]]] = {}
+_delta_chars: Dict[str, int] = {}
+_retired: Dict[str, float] = {}
+MAX_REPLAY_SESSIONS = 48
 _frames: Dict[str, Deque[Tuple[int, str]]] = {}
 _seq: Dict[str, int] = {}
 _active_streams: Dict[str, int] = {}
@@ -99,14 +102,52 @@ def pop_progress(session_id: str) -> Optional[dict]:
         return PROGRESS.pop(session_id, None)
 
 
-def begin(session_id: str) -> int:
-    """开始一次新的流：清空增量与帧，返回起始序号。"""
+class WorkflowCancelled(Exception):
+    """任务所有者已要求终止，当前调用即使返回也不再发布。"""
+
+
+def check_cancelled(session_id: str) -> None:
+    progress = get_progress(session_id)
+    if progress and progress.get("cancel") and progress["cancel"].is_set():
+        raise WorkflowCancelled("工作流已终止")
+
+
+def _expire() -> None:
+    now = time.monotonic()
+    for sid, at in list(_retired.items()):
+        if len(_retired) <= MAX_REPLAY_SESSIONS and now - at <= DELTA_TTL_SECONDS:
+            break
+        if not _active_streams.get(sid) and sid not in PROGRESS:
+            clear(sid)
+
+
+def retire(session_id: str) -> None:
+    """断线可在有限时间内补帧。完成态正文仍从持久化快照读取。"""
     with _lock:
+        _retired.pop(session_id, None)
+        _retired[session_id] = time.monotonic()
+        _expire()
+
+
+def begin(session_id: str, *, continuation: bool = False) -> int:
+    """新任务从零开始。审批、恢复和重试丢弃旧终态，序号继续增加。"""
+    with _lock:
+        _expire()
+        _retired.pop(session_id, None)
+        _delta_chars[session_id] = 0
         _deltas[session_id] = deque()
         _frames[session_id] = deque(maxlen=MAX_FRAMES)
-        _seq[session_id] = 0
-        _active_streams[session_id] = 0
-        return 0
+        if not continuation:
+            _seq[session_id] = 0
+            _active_streams[session_id] = 0
+        return _seq.get(session_id, 0)
+
+
+def advance_cursor(session_id: str, cursor: int) -> int:
+    """进程重启后新的帧序号仍严格大于客户端已处理的序号。"""
+    with _lock:
+        _seq[session_id] = max(_seq.get(session_id, 0), cursor)
+        return _seq[session_id]
 
 
 def next_seq(session_id: str) -> int:
@@ -130,6 +171,7 @@ def record_frame(session_id: str, seq: int, frame: str) -> None:
 def frames_since(session_id: str, last_event_id: int) -> List[Tuple[int, str]]:
     """返回序号大于 last_event_id 的帧。"""
     with _lock:
+        _expire()
         buf = _frames.get(session_id) or ()
         return [(seq, frame) for seq, frame in buf if seq > last_event_id]
 
@@ -140,19 +182,22 @@ def last_seq(session_id: str) -> int:
 
 
 def push_delta(session_id: str, step_number: int, text: str) -> None:
-    """写入一段 token 增量。没有活跃消费者时直接丢弃，避免做无用功。"""
+    """写入一段 token 增量。无订阅且未开启流式收集时跳过。"""
     if not text:
         return
     with _lock:
-        if _active_streams.get(session_id, 0) <= 0:
+        job = PROGRESS.get(session_id) or {}
+        if _active_streams.get(session_id, 0) <= 0 and not job.get("streaming"):
             return
+        check_cancelled(session_id)
         buf = _deltas.setdefault(session_id, deque())
         buf.append((time.monotonic(), int(step_number or 0), text))
         # 控制总字符量
-        total = sum(len(item[2]) for item in buf)
+        total = _delta_chars.get(session_id, 0) + len(text)
         while buf and total > MAX_DELTA_CHARS:
             _, _, dropped = buf.popleft()
             total -= len(dropped)
+        _delta_chars[session_id] = total
 
 
 def drain_deltas(session_id: str) -> List[Tuple[int, str]]:
@@ -162,6 +207,7 @@ def drain_deltas(session_id: str) -> List[Tuple[int, str]]:
         buf = _deltas.get(session_id)
         if not buf:
             return []
+        _delta_chars[session_id] = 0
         out: List[Tuple[int, str]] = []
         while buf:
             ts, step, text = buf.popleft()
@@ -185,6 +231,11 @@ def detach_consumer(session_id: str) -> int:
         return count
 
 
+def wants_deltas(session_id: str) -> bool:
+    """流式任务在订阅间隙也保留有界增量，不伪造订阅者或改变其引用计数。"""
+    return has_consumer(session_id) or bool((get_progress(session_id) or {}).get("streaming"))
+
+
 def has_consumer(session_id: str) -> bool:
     with _lock:
         return _active_streams.get(session_id, 0) > 0
@@ -193,6 +244,8 @@ def has_consumer(session_id: str) -> bool:
 def clear(session_id: str) -> None:
     with _lock:
         _deltas.pop(session_id, None)
+        _delta_chars.pop(session_id, None)
+        _retired.pop(session_id, None)
         _frames.pop(session_id, None)
         _seq.pop(session_id, None)
         _active_streams.pop(session_id, None)

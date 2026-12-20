@@ -13,6 +13,7 @@ PerformanceAgent — 绩效评价报告生成Agent（企业级LangGraph编排 v2
 from typing import TypedDict, List, Dict, Any, Optional, AsyncIterator
 from datetime import datetime, timezone
 import time, json, uuid, re
+import ntpath
 import os
 import tempfile
 from pathlib import Path
@@ -47,10 +48,10 @@ from backend.agents.tools import structured_output
 from backend.agents.prompts.prompt_manager import get_prompt_manager, TemperatureProfile
 from backend.agents.prompts.default_prompts import STEP_META, PromptTemplateFactory
 from backend.database import SessionLocal
-from backend.services import state_backup
+from backend.services import progress_bus, report_sections, scoring, state_backup
 from backend.utils.llm_helper import get_model_provider
 
-from backend.services.workflow_evidence import retrieve_step_evidence, render_evidence, report_evidence_index
+from backend.services.workflow_evidence import retrieve_step_evidence, render_evidence
 from backend.services import doc_coverage
 
 
@@ -538,6 +539,10 @@ CITATION_CLEANUP_LIMIT = 200
 CITATION_CLEANUP_SENTENCE_CHARS = 300
 
 
+class MaterialReadError(ValueError):
+    public_message = "所有资料均未解析出可用内容，请检查格式、转换旧版文档或完成 OCR 后重新上传"
+
+
 class PerformanceAgent:
     """企业级绩效评价报告生成Agent v2"""
 
@@ -568,7 +573,7 @@ class PerformanceAgent:
             tp_lower = temperature_profile.lower()
             if tp_lower in ("creative", "发散"):
                 temperature_profile = TemperatureProfile.CREATIVE
-            elif tp_lower in ("precise", "严谨"):
+            elif tp_lower in ("precise", "tight", "严谨"):
                 temperature_profile = TemperatureProfile.PRECISE
             else:
                 temperature_profile = TemperatureProfile.NORMAL
@@ -578,16 +583,10 @@ class PerformanceAgent:
 
         # 档位真正生效：temperature / top_p 由档位决定，请求参数只在档位为普通时作为覆盖
         profile_params = {
-            TemperatureProfileEnum.PRECISE: (0.3, 0.5),
-            TemperatureProfileEnum.NORMAL: (0.7, 0.9),
-            TemperatureProfileEnum.CREATIVE: (0.9, 0.95),
+            TemperatureProfile.PRECISE: (0.3, 0.5),
+            TemperatureProfile.CREATIVE: (0.9, 0.95),
         }
-        profile_temp, profile_top_p = profile_params.get(
-            self.temperature_profile, (temperature, top_p)
-        )
-        if self.temperature_profile is TemperatureProfileEnum.NORMAL:
-            profile_temp, profile_top_p = temperature, top_p
-        self.temperature, self.top_p = profile_temp, profile_top_p
+        self.temperature, self.top_p = profile_params.get(self.temperature_profile, (temperature, top_p))
 
         # BaseAgent（单模型模式）
         try:
@@ -652,15 +651,20 @@ class PerformanceAgent:
         execute = getattr(self, f"_node_step{step}")
 
         def run(state: PerformanceState):
-            from backend.services import progress_bus
 
             progress = progress_bus.get_progress(self.session_id)
+            progress_bus.check_cancelled(self.session_id)
             if progress is not None:
+                if progress.get("pause") and progress["pause"].is_set():
+                    # 此处尚未调用模型，恢复时从本节点开头重新进入不会重复生成。
+                    interrupt({"kind": "user", "step_number": step})
+                    progress["pause"].clear()
                 if progress["status"] == "retrying" and progress["current_step"] != step:
                     progress["status"] = "running"
                 progress["current_step"] = step
                 progress.setdefault("started_steps", []).append(step)
             result = execute(state)
+            progress_bus.check_cancelled(self.session_id)
             self._persist_state_backup(result)
             return result
 
@@ -707,13 +711,17 @@ class PerformanceAgent:
                 lang_instr = _LANGUAGE_STYLE_INSTRUCTIONS.get(lang_style, _LANGUAGE_STYLE_INSTRUCTIONS["中立"])
                 lang_style_kwargs["language_style_instruction"] = lang_instr
 
+            prompt_trace = {}
             system_prompt = self.prompt_manager.get_system_prompt(
                 step_number,
                 db_session=db,
                 temperature=self.temperature_profile,
+                project_name=state.get("project_name", ""), project_type=state.get("project_type", "部门评价"),
+                prompt_trace=prompt_trace, indicator_system=state.get("indicator_system") or {},
                 **lang_style_kwargs,
             )
 
+            state.setdefault("prompt_versions", {})[str(step_number)] = prompt_trace
             vars_for_human = self._build_human_vars(state, step_number)
             human_prompt = self.prompt_manager.get_human_prompt(
                 step_number, db_session=db, **vars_for_human
@@ -753,8 +761,18 @@ class PerformanceAgent:
                 "只有评分规则第 4 条的两种情形才写「待核实」、不输出数值。"
                 "JSON 之后的正文不超过 1,200 字，每个 reason 不超过 60 字。"
             )
-        if step_number == 11:
-            full_human_prompt += "\n程序评分结果：" + json.dumps(state.get("score_summary", {}), ensure_ascii=False)
+        if step_number == 11 and vars_for_human.get("score_summary_json", "") not in full_human_prompt:
+            full_human_prompt += "\n程序评分结果：" + vars_for_human["score_summary_json"]
+        if step_number in (9, 10):
+            focus = {
+                "finance": "财政部门，核对资金使用与绩效目标",
+                "congress": "人大监督，说明公共效益、预算执行及监督依据",
+                "audit": "审计，区分已核事实、待核事项与风险",
+                "management": "管理方，明确责任与可执行的整改措施",
+                "third_party": "第三方评价，保持独立并给出可验证的建议",
+            }.get(state.get("perspective"))
+            if focus:
+                full_human_prompt += f"\n本次分析视角为{focus}。"
         if step_number == 7:
             # 通用口径里的「不能核实就写待核实」与本步的举证责任规则直接冲突，单列覆盖
             full_human_prompt += (
@@ -801,29 +819,13 @@ class PerformanceAgent:
                 "### ⚠️ 注意：现有资料文本仅 {} 个字符，信息量有限，仅基于已有内容分析。\n\n"
             ).format(raw_len) + full_human_prompt
 
-        # ── 单模型 ──
+        # 单模型的调用、重试和降级都由 _invoke_llm 统一处理。
         if mode == ComparisonModeEnum.SINGLE.value:
-            if self.base_agent:
-                # 使用 langchain SystemMessage/HumanMessage 确保兼容性
-                try:
-                    from langchain_core.messages import SystemMessage, HumanMessage
-                    messages = [
-                        SystemMessage(content=system_prompt),
-                        HumanMessage(content=full_human_prompt),
-                    ]
-                    return self._invoke_llm(messages, step_number, state)
-                except Exception as e:
-                    logger.warning(f"LLM invoke失败: {e}，回退到合并消息模式")
-                    try:
-                        combined = system_prompt + "\n\n" + full_human_prompt
-                        return self._invoke_llm(combined, step_number, state)
-                    except Exception as e2:
-                        logger.warning(f"LLM合并调用也失败: {e2}，回退到chat方法")
-                        res = self.base_agent.chat(full_human_prompt, use_memory=False)
-                        if res.get("success") and res.get("message"):
-                            return res["message"]
-                        raise RuntimeError("模型调用失败") from e2
-            raise RuntimeError("模型未初始化")
+            if not self.base_agent:
+                raise RuntimeError("模型未初始化")
+            return self._invoke_llm(
+                [SystemMessage(content=system_prompt), HumanMessage(content=full_human_prompt)], step_number, state
+            )
 
         # ── 多模型对比 ──
         if mode in (
@@ -837,7 +839,16 @@ class PerformanceAgent:
                 temperature=self.temperature,
                 top_p=self.top_p,
             )
-            result = cmp.compare(prompt=full_human_prompt, system_prompt=system_prompt)
+            def compare_one(name, prompt, system):
+                return self._invoke_llm(
+                    [SystemMessage(content=system), HumanMessage(content=prompt)],
+                    step_number, state, stream=False, only_model=name,
+                )
+
+            result = cmp.compare(prompt=full_human_prompt, system_prompt=system_prompt, chat_function=compare_one)
+            if result.get("failed_models"):
+                unavailable = "、".join(result["failed_models"])
+                state.setdefault("warnings", []).append(f"步骤 {step_number} 的以下候选调用失败：{unavailable}")
             # 保存到 comparison_history
             if "comparison_history" not in state:
                 state["comparison_history"] = {}
@@ -845,6 +856,7 @@ class PerformanceAgent:
                 "step_number": step_number,
                 "step_name": STEP_META.get(step_number, {}).get("name", ""),
                 "models_used": result.get("models_used", []),
+                "failed_models": result.get("failed_models", []),
                 "individual_outputs": result.get("individual_outputs", {}),
                 "comparison_analysis": result.get("comparison_analysis", ""),
                 "selected_best": None,
@@ -866,30 +878,18 @@ class PerformanceAgent:
                 return outputs[chosen]
             raise RuntimeError("对比模型未返回结果")
 
-        # 回退
-        if self.base_agent:
-            try:
-                from langchain_core.messages import SystemMessage, HumanMessage
-                messages = [
-                    SystemMessage(content=system_prompt),
-                    HumanMessage(content=full_human_prompt),
-                ]
-                return self._invoke_llm(messages, step_number, state)
-            except Exception as exc:
-                raise RuntimeError("模型调用失败") from exc
+        raise ValueError("不支持的模型模式")
 
-        raise RuntimeError("模型未初始化")
-
-    def _record_token(self, response, step_number: int, state: PerformanceState):
+    def _record_token(self, response, step_number: int, state: PerformanceState, model_name=None):
         """从LLM响应中提取并记录token消耗"""
         try:
             from backend.services.token_service import extract_token_usage_from_response
-            self._record_usage(extract_token_usage_from_response(response), step_number, state)
+            self._record_usage(extract_token_usage_from_response(response), step_number, state, model_name=model_name)
         except Exception as e:
             logger.debug(f"Token记录失败(非关键): {e}")
 
     def _record_usage(self, usage: Dict[str, int], step_number: int, state: PerformanceState,
-                      estimated: bool = False):
+                      estimated: bool = False, model_name: str | None = None):
         """把一次调用的用量落库；流转发模式没有 usage 时标注 estimated 并跳过写入"""
         try:
             from backend.services.token_service import record_token_usage
@@ -916,7 +916,7 @@ class PerformanceAgent:
                     record_token_usage(
                         db=db2,
                         user_id=ws.user_id,
-                        model_name=self.model_name,
+                        model_name=model_name or self.model_name,
                         prompt_tokens=usage["prompt_tokens"],
                         completion_tokens=usage["completion_tokens"],
                         total_tokens=total,
@@ -985,11 +985,16 @@ class PerformanceAgent:
         budget = step_output_budget(step_number)
         if not budget or llm is None:
             return llm
-        kwargs = {"max_tokens": budget}
-        if get_model_provider(model_name) == "deepseek":
-            kwargs["extra_body"] = {"max_tokens": budget}
         try:
-            return llm.bind(**kwargs)
+            if get_model_provider(getattr(llm, "model_name", "") or model_name) == "deepseek":
+                # ChatOpenAI 会把实例和 bind 中的 max_tokens 改名为 max_completion_tokens。
+                # 在浅副本移除实例默认值，只从 extra_body 发出该步预算，保留共用连接和其他参数。
+                if getattr(llm, "max_tokens", None) is not None:
+                    llm = llm.model_copy(update={"max_tokens": None})
+                extra = dict(getattr(llm, "extra_body", None) or {})
+                extra.pop("max_completion_tokens", None)
+                return llm.bind(extra_body={**extra, "max_tokens": budget})
+            return llm.bind(max_tokens=budget)
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"步骤 {step_number} 的输出预算绑定失败，沿用模型默认上限：{exc}")
             return llm
@@ -1051,7 +1056,8 @@ class PerformanceAgent:
         state["llm_attempts"] = list(self._llm_attempts)
 
     def _invoke_llm(self, messages, step_number: int, state: PerformanceState,
-                    timeout: Optional[int] = None, stream: Optional[bool] = None) -> str:
+                    timeout: Optional[int] = None, stream: Optional[bool] = None,
+                    only_model: str | None = None) -> str:
         """调用模型，失败时按备选链降级。
 
         - 超时：`timeout` 显式传入优先，否则按 `STEP_TIMEOUTS` 分级（批次 31）
@@ -1061,7 +1067,7 @@ class PerformanceAgent:
           因为**换个模型会改变文字风格与判断**，读者有权知道
         """
         timeout = timeout or step_timeout(step_number)
-        chain = self._model_chain(state)
+        chain = [only_model] if only_model else self._model_chain(state)
         if not chain:
             raise RuntimeError("没有可用模型：model_name 为空且未配置备选")
         attempts = state.setdefault("llm_attempts", [])
@@ -1070,13 +1076,17 @@ class PerformanceAgent:
 
         for index, model in enumerate(chain):
             for retry_index in range(1 + LLM_RETRY_ATTEMPTS):
+                progress_bus.check_cancelled(getattr(self, "session_id", ""))
                 attempt_no += 1
                 started = time.perf_counter()
                 try:
                     llm = self._llm_for_step(step_number, model)
-                    content = self._invoke_once(messages, step_number, state, timeout, stream, llm)
+                    content = self._invoke_once(messages, step_number, state, timeout, stream, llm, model)
+                    progress_bus.check_cancelled(getattr(self, "session_id", ""))
                     self._note_llm_attempt(state, attempts, step_number, model, attempt_no,
                                            started, "ok")
+                    if only_model:
+                        state["llm_attempts"][-1]["kind"] = "comparison"
                     if index:
                         hint = (f"步骤 {step_number} 主模型 {chain[0]} 调用失败，"
                                 f"已由备选模型 {model} 完成；"
@@ -1086,6 +1096,8 @@ class PerformanceAgent:
                             warnings.append(hint)
                         logger.warning(f"[Step {step_number}] 已降级到 {model}")
                     return content
+                except progress_bus.WorkflowCancelled:
+                    raise
                 except Exception as exc:  # noqa: BLE001
                     kind = classify_llm_error(exc)
                     self._note_llm_attempt(state, attempts, step_number, model, attempt_no,
@@ -1113,13 +1125,12 @@ class PerformanceAgent:
         raise last_error or RuntimeError("模型调用失败")
 
     def _invoke_once(self, messages, step_number: int, state: PerformanceState,
-                     timeout: int, stream: Optional[bool], llm) -> str:
-        """单次调用（原 `_invoke_llm` 的实现）：有 SSE 消费者时走流式，否则非流式。"""
-        from backend.services import progress_bus
+                     timeout: int, stream: Optional[bool], llm, model_name=None) -> str:
+        """一次模型请求。流式任务在切换 HTTP 连接的间隙也收集增量。"""
 
         sid = getattr(self, "session_id", "")
         allow_stream = hasattr(llm, "stream") if stream is None else bool(stream)
-        stream_enabled = bool(sid) and allow_stream and hasattr(llm, "stream") and progress_bus.has_consumer(sid)
+        stream_enabled = bool(sid) and allow_stream and hasattr(llm, "stream") and progress_bus.wants_deltas(sid)
 
         if stream_enabled:
             try:
@@ -1127,6 +1138,7 @@ class PerformanceAgent:
                 usage: Dict[str, int] = {}
                 finish_reason: Optional[str] = None
                 for chunk in llm.stream(messages, config={"timeout": timeout}):
+                    progress_bus.check_cancelled(sid)
                     text = self._chunk_text(chunk)
                     if text:
                         parts.append(text)
@@ -1144,21 +1156,25 @@ class PerformanceAgent:
                 content = "".join(parts)
                 if content.strip():
                     if usage.get("total_tokens"):
-                        self._record_usage(usage, step_number, state)
+                        self._record_usage(usage, step_number, state, model_name=model_name)
                     else:
                         self._record_usage(
                             {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
-                            step_number, state, estimated=True,
+                            step_number, state, estimated=True, model_name=model_name,
                         )
                     self._note_truncation(state, step_number, finish_reason, len(content))
                     return content
-                logger.warning(f"流式返回为空，回退非流式: step={step_number}")
-            except Exception as e:
-                logger.warning(f"流式调用失败，回退非流式: step={step_number}, {e}")
+                raise RuntimeError("模型返回了空内容")
+            except progress_bus.WorkflowCancelled:
+                raise
+            except Exception as exc:
+                if parts:
+                    raise RuntimeError("本步骤的流式输出中断，请确认后重试该步骤") from exc
+                raise
 
         response = llm.invoke(messages, config={"timeout": timeout})
-        self._record_token(response, step_number, state)
-        text = response.content if hasattr(response, "content") else str(response)
+        self._record_token(response, step_number, state, model_name=model_name)
+        text = self._chunk_text(response) if hasattr(response, "content") else str(response)
         meta = getattr(response, "response_metadata", None) or {}
         self._note_truncation(state, step_number, meta.get("finish_reason"), len(text or ""))
         return text
@@ -1337,26 +1353,7 @@ class PerformanceAgent:
             "omitted_digest": coverage.digest,
         }
 
-        # 数据充足性检测：如果文档为空或极少，在prompt中添加醒目警告
-        raw_full = state.get("raw_text") or ""
-        raw_len = len(raw_full.strip()) if raw_full else 0
-        if raw_len < 100:
-            data_warning = (
-                "\n\n### ⚠️⚠️⚠️ 数据严重不足警告 ⚠️⚠️⚠️\n"
-                f"当前提供的原始文本仅 {raw_len} 个字符。\n"
-                "**严禁编造任何具体信息！** 对于缺乏资料支撑的内容，\n"
-                "必须逐条标注：「⚠️ 现有资料中未提供该信息，无法判断」。\n"
-                "如果无法完成有意义的分析，请直接说明资料不足，不要输出虚假报告。\n"
-            )
-        elif raw_len < 1000:
-            data_warning = (
-                "\n\n### ⚠️ 数据不足警告 ⚠️\n"
-                f"当前提供的原始文本仅 {raw_len} 个字符，信息量有限。\n"
-                "请仅基于已有内容进行分析，缺失信息处标注「资料不足」。\n"
-            )
-        else:
-            data_warning = ""
-
+        # 资料长度和证据边界在组装消息时统一说明。
         uploaded = state.get("uploaded_files", [])
         v["uploaded_files_summary"] = (
             "\n".join(f"- {f.get('original_name', f.get('file_path', '?'))}" for f in uploaded)
@@ -1376,9 +1373,16 @@ class PerformanceAgent:
         v["indicator_system_with_scores_json"] = isys_json
         v["indicator_system_full_json"] = isys_json
 
+        standards = state.get("scoring_standards") or {}
+        if isinstance(standards, dict):
+            standards = standards.get("raw") or (json.dumps(standards, ensure_ascii=False) if standards else "")
+        v["scoring_standards_full"] = str(standards)
         v["evaluation_table_markdown"] = state.get("evaluation_table", "")
-        v["indicator_analysis_summary"] = (state.get("indicator_analysis") or "")[:3000]
-        v["indicator_analysis_full"] = state.get("indicator_analysis") or ""
+        analysis = state.get("indicator_analysis") or ""
+        if state.get("score_version") and state.get("score_table"):
+            analysis = report_sections.chapter_text(state, "indicator_analysis")
+        v["indicator_analysis_summary"] = analysis[:3000]
+        v["indicator_analysis_full"] = analysis
         v["experience_summary"] = (state.get("experience_summary") or "")[:2000]
         v["problems_analysis_summary"] = (state.get("problems_analysis") or "")[:2000]
         v["problems_analysis_full"] = state.get("problems_analysis") or ""
@@ -1386,8 +1390,14 @@ class PerformanceAgent:
 
         # 步骤9扣分点上下文
         v["deduction_context"] = state.get("_step9_deduction_context", "")
-        # 步骤11评分汇总
-        score_summary = state.get("score_summary", {})
+        v["manual_problems"] = "\n".join(
+            "- " + "，".join(str(value) for value in item.values() if value)
+            for item in state.get("manual_problems") or [] if isinstance(item, dict)
+        ) or "（未补充人工问题）"
+        # 图表、全量台账等字段只供界面使用。
+        score_summary = {k: val for k, val in (state.get("score_summary") or {}).items()
+                         if k in {"complete", "grade", "total_score", "total_count", "scored_count",
+                                  "missing_count", "thresholds", "allocation_valid"}}
         v["score_summary_json"] = json.dumps(score_summary, ensure_ascii=False, indent=2) if score_summary else ""
         v["effective_data_summary"] = (state.get("effective_data") or state.get("raw_text") or "")[:3000]
 
@@ -1395,7 +1405,7 @@ class PerformanceAgent:
         v["work_introduction"] = state.get("work_introduction") or ""
         v["basic_info"] = state.get("basic_info") or ""
         v["evaluation_table"] = state.get("evaluation_table") or ""
-        v["indicator_analysis"] = state.get("indicator_analysis") or ""
+        v["indicator_analysis"] = analysis
         v["comprehensive_evaluation"] = state.get("comprehensive_evaluation") or ""
         v["problems_analysis"] = state.get("problems_analysis") or ""
         v["suggestions"] = state.get("suggestions") or ""
@@ -1440,6 +1450,7 @@ class PerformanceAgent:
 
     def _record_step_result(self, state: PerformanceState, step_number: int, content: str,
                             structured: Any = None):
+        progress_bus.check_cancelled(getattr(self, "session_id", ""))
         if not content or not content.strip():
             raise ValueError("步骤未返回有效内容")
         _ensure_step_results(state)
@@ -1519,7 +1530,6 @@ class PerformanceAgent:
 
         # 发布进度到全局字典，供SSE轮询端点读取
         try:
-            from backend.services import progress_bus
             sid = state.get("session_id", "")
             p = progress_bus.get_progress(sid) if sid else None
             if p is not None:
@@ -1541,6 +1551,7 @@ class PerformanceAgent:
                 return
             fields = (
                 "session_id", "project_name", "indicator_type", "indicator_system", "indicator_scores",
+                "uploaded_files",  # 仅资料目录，写入前在 replace_state_backup 统一清洗
                 "indicator_standards", "cost_list", "effective_data", "scoring_standards",
                 "evaluation_table", "indicator_analysis", "experience_summary", "problems_analysis",
                 "suggestions", "comprehensive_evaluation", "basic_info", "work_introduction",
@@ -1587,7 +1598,12 @@ class PerformanceAgent:
                 # 批次 54：缺失类结论的引用清理台账。批次 53 把清理前移到落库，
                 # 步骤正文因此不等于模型原文；不落这张表，「模型原本引了什么」就
                 # 永久查不到了（审计类系统的硬伤）。又一次「字段白名单」检查项。
-                "citation_cleanup",
+                "citation_cleanup", "score_version", "report_source", "indicator_score_history",
+                "project_type", "perspective", "model_name", "prompt_versions", "token_usage",
+                "deduction_points", "require_approval", "report_template",
+                "score_table", "evaluation_total_score", "evaluation_grade", "basic_info_modules",
+                "module_names", "report_section_order", "export_style", "confirmed_deduction_points",
+                "manual_problems", "deductions_confirmed", "logic_verification", "format_check_result",
             )
             backup = {key: state[key] for key in fields if key in state}
             backup["step_results"] = {
@@ -1598,7 +1614,8 @@ class PerformanceAgent:
             self.update_state_backup(sid, backup)
             logger.info(f"状态备份已保存: {sid}")
         except Exception as e:
-            logger.warning(f"状态备份失败(非关键): {e}")
+            logger.error("工作流快照写入失败 ({})", type(e).__name__)
+            raise
 
     @staticmethod
     def update_state_backup(session_id: str, updates: Dict[str, Any]) -> None:
@@ -1610,7 +1627,30 @@ class PerformanceAgent:
         """
         with _STATE_BACKUP_LOCK:
             backup = PerformanceAgent.load_state_backup(session_id)
+            if not backup and (STATE_BACKUP_DIR / f"{session_id}.json").exists():
+                # 旧的非对象或损坏 JSON 不可以当作空文件覆盖。
+                with (STATE_BACKUP_DIR / f"{session_id}.json").open(encoding="utf-8") as original:
+                    if json.load(original) != {}:
+                        raise ValueError("工作流备份格式无效，原件已保留")
             backup.update(updates)
+            PerformanceAgent.replace_state_backup(session_id, backup)
+
+    @staticmethod
+    def replace_state_backup(session_id: str, backup: Dict[str, Any]) -> None:
+        """原子发布完整快照。事务回滚时也通过本方法恢复。"""
+        with _STATE_BACKUP_LOCK:
+            if "uploaded_files" in backup:
+                # 完整快照和局部合并共用此入口。保留资料目录顺序，不复制文件正文、磁盘路径或附加属性。
+                files = []
+                for item in backup.get("uploaded_files") or []:
+                    if not isinstance(item, dict) or not isinstance(item.get("original_name"), str):
+                        continue
+                    name = re.sub(r"[\x00-\x1f\x7f]", "", ntpath.basename(item["original_name"])).strip()
+                    if name in {"", ".", ".."}:
+                        continue
+                    length = item.get("content_length")
+                    files.append({"original_name": name, "content_length": length if type(length) is int and length >= 0 else 0})
+                backup = {**backup, "uploaded_files": files}
             STATE_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
             path = STATE_BACKUP_DIR / f"{session_id}.json"
             fd, temp_name = tempfile.mkstemp(dir=str(STATE_BACKUP_DIR), suffix=".tmp")
@@ -1643,8 +1683,11 @@ class PerformanceAgent:
                 with (STATE_BACKUP_DIR / f"{session_id}.json").open(encoding="utf-8") as f:
                     backup = json.load(f)
                     return state_backup.hydrate(backup) if isinstance(backup, dict) else {}
-        except (OSError, ValueError):
+        except FileNotFoundError:
             return {}
+        except (OSError, ValueError) as exc:
+            logger.error("读取工作流备份失败，原件已保留 ({})", type(exc).__name__)
+            raise RuntimeError("工作流备份读取失败，请检查存储及备份完整性") from exc
 
     # ==================== 节点实现 ========================
 
@@ -1653,28 +1696,26 @@ class PerformanceAgent:
 
         file_paths = state.get("file_paths", [])
         if file_paths:
-            try:
-                from backend.services.file_processor import FileProcessor
-                results = FileProcessor.process_multiple_files(file_paths)
-                extracted = {}
-                for r in results:
-                    if r.get("success"):
-                        name = r.get("filename") or r.get("file_path", "")
-                        extracted[name] = r.get("content", "")
-                state["raw_text"] = "\n\n".join(extracted.values())
-                state["all_raw_texts"] = extracted
-                # 只存「文件名 → 非空行数」的轻量投影（几十字节），用于步骤 7 的弱定位
-                # 行号校验。不存全文：all_raw_texts 可能有几十万字，进备份会把文件撑大。
-                from backend.services import evidence_anchor as _anchor
-                state["raw_line_counts"] = _anchor.doc_line_counts(extracted)
-                state["uploaded_files"] = [{"original_name": re.sub(r"^u\d+_[a-f0-9]{32}_", "", name)}
-                                           for name in extracted]
-                logger.info(f"[Init] 处理了 {len(results)} 个文件")
-            except Exception as e:
-                logger.error(f"[Init] 文件处理失败: {e}")
-                state["raw_text"] = ""
-                state["all_raw_texts"] = {}
-                state.setdefault("errors", []).append(f"文件处理失败: {e}")
+            from backend.services.file_processor import FileProcessor
+            from backend.services import evidence_anchor
+
+            extracted, files = {}, []
+            for result in FileProcessor.process_multiple_files(file_paths):
+                name = result["filename"]
+                original = re.sub(r"^u\d+_[a-f0-9]{32}_", "", name)
+                if result["success"] and result["content"].strip():
+                    extracted[name] = result["content"]
+                    files.append({"original_name": original, "content_length": len(result["content"])})
+                else:
+                    reason = result.get("error") or "无可读文字"
+                    state.setdefault("warnings", []).append(f"已跳过资料「{original}」：{reason}")
+            if not extracted:
+                raise MaterialReadError(MaterialReadError.public_message)
+            state["raw_text"] = "\n\n".join(extracted.values())
+            state["all_raw_texts"] = extracted
+            state["raw_line_counts"] = evidence_anchor.doc_line_counts(extracted)
+            state["uploaded_files"] = files
+            logger.info("[Init] {} 份资料，共读取 {} 份", len(file_paths), len(files))
 
         _ensure_step_control(state)
         _ensure_step_results(state)
@@ -1894,13 +1935,14 @@ class PerformanceAgent:
         items: Dict[str, Dict[str, Any]] = {}
         for key, indicator in ids.items():
             existing = scores.get(key)
-            if key in scores and isinstance(existing, dict):
+            if isinstance(existing, dict) and actual_indicator_score(indicator, scores, key) is not None:
                 items[key] = {"status": "accepted",
                               "actual_score": score_number(existing.get("actual_score")),
                               "evidence": existing.get("evidence_id"),
                               "evidence_anchor": existing.get("evidence_anchor"),
                               "note": "沿用已有评分"}
                 continue
+            scores.pop(key, None)
             if key not in candidates:
                 items[key] = {"status": "not_mentioned"}
                 continue
@@ -2102,17 +2144,16 @@ class PerformanceAgent:
 
     def _node_step9(self, state: PerformanceState) -> PerformanceState:
         logger.info("[Step 9] 分析问题及原因")
-        # 自动从步骤7的指标分析中提取扣分点，传递给LLM作为参考
-        indicator_analysis = state.get("indicator_analysis") or ""
-        if indicator_analysis:
-            # 提取扣分点：从指标分析中识别得分低于满分的指标
-            deduction_points = self._extract_deduction_points(state)
-            state["deduction_points"] = deduction_points
-            # 将扣分点信息附加给步骤9的prompt（通过临时存储）
-            state["_step9_deduction_context"] = "\n".join(
-                f"- {d.get('name', '?')}: 满分{d.get('full_score', '?')}，得分{d.get('score', '?')}，扣分原因：{d.get('reason', '资料不足')}"
-                for d in deduction_points[:10]
-            ) if deduction_points else "（未检测到明确扣分项）"
+        points = (state.get("confirmed_deduction_points") or []) if state.get("deductions_confirmed") else (
+            self._extract_deduction_points(state)
+        )
+        state["deduction_points"] = points
+        state["_step9_deduction_context"] = "\n".join(
+            f"- {d.get('indicator_name') or d.get('name', '?')}（{d.get('indicator_id', '')}）"
+            f"满分{d.get('full_score', '?')}，得分{d.get('actual_score', d.get('score', '?'))}，"
+            f"扣分原因为{d.get('score_reason') or d.get('reason') or '资料不足，待核实'}"
+            for d in points
+        ) or ("（人工未选择扣分项）" if state.get("deductions_confirmed") else "（未检测到明确扣分项）")
         content = self._execute_step(state, 9)
         # 批次 29：可选的一轮「漏项补全」（批次 30 起与步骤 10 共用实现）
         content = self._apply_critique(state, 9, content)
@@ -2121,34 +2162,7 @@ class PerformanceAgent:
         return state
 
     def _extract_deduction_points(self, state: PerformanceState) -> list:
-        """从步骤7的指标得分分析中提取扣分点列表"""
-        deduction_points = []
-        indicator_scores = state.get("indicator_score_map", {})
-        indicator_system = state.get("indicator_system", {})
-
-        # 从indicator_system中提取各级指标
-        def _extract_from_tree(indicators, parent_name="", level=1):
-            for ind in (indicators or []):
-                name = ind.get("name", "未命名")
-                full_name = f"{parent_name}>{name}" if parent_name else name
-                score_val = score_number(ind.get("score", ind.get("max_score"))) or 0
-                actual_score = actual_indicator_score(ind, indicator_scores)
-                children = ind.get("children") or []
-                if not children and actual_score is not None and actual_score < score_val:
-                    deduction_points.append({
-                        "name": full_name,
-                        "level": level,
-                        "full_score": score_val,
-                        "score": actual_score,
-                        "deduction": round(score_val - actual_score, 2),
-                        "reason": indicator_scores.get(ind.get("id"), {}).get("score_reason")
-                                  or ind.get("deduction_reason") or "资料不足，原因待核实",
-                    })
-                _extract_from_tree(children, full_name, level + 1)
-
-        level1 = indicator_system.get("level1_indicators", [])
-        _extract_from_tree(level1)
-        return deduction_points
+        return scoring.deduction_points(state)
 
     # Step 10
     def _node_step10(self, state: PerformanceState) -> PerformanceState:
@@ -2182,29 +2196,13 @@ class PerformanceAgent:
                 notes.append(note)
             logger.info(f"[Step 11] 替换模型自述的得分行 {len(replaced)} 处")
         state["comprehensive_evaluation"] = content
-        if summary["complete"]:
-            state["evaluation_total_score"] = summary["total_score"]
+        state["evaluation_total_score"] = summary["total_score"] if summary["complete"] else None
         state["evaluation_grade"] = summary["grade"]
         self._record_step_result(state, 11, content)
         return state
 
     def _compute_score_summary(self, state: PerformanceState) -> dict:
-        from backend.agents.tools.questionnaire_gen import indicator_leaves
-
-        system = state.get("indicator_system") or {}
-        items = list(indicator_leaves(system.get("level1_indicators", [])))
-        scores = state.get("indicator_score_map") or {}
-        actuals = [actual_indicator_score(item, scores) for item in items]
-        total = round(sum(value for value in actuals if value is not None), 2)
-        valid = bool(items) and allocation_valid(validate_indicator_scores(system))
-        complete = valid and all(value is not None for value in actuals)
-        grade = "待核实"
-        if complete:
-            grade = next((label for threshold, label in (
-                (90, "优秀"), (80, "良好"), (60, "合格"),
-            ) if total >= threshold), "不合格")
-        return {"total_score": total, "complete": complete, "grade": grade,
-                "scored_count": sum(value is not None for value in actuals), "total_count": len(items)}
+        return scoring.compute_score_summary(state)
 
     # Step 12
     def _node_step12(self, state: PerformanceState) -> PerformanceState:
@@ -2241,6 +2239,7 @@ class PerformanceAgent:
             # 否则台账里只有 8–13 步，而真正被改过的偏偏是报告
             self._note_citation_cleanup(state, 14, removals)
         state["final_report"] = content
+        state["report_source"] = "workflow"
         self._record_step_result(state, 14, content)
         # 报告成型后立刻做一次纯程序的步骤间一致性检查（不调模型）
         self._run_consistency_check(state)
@@ -2267,88 +2266,10 @@ class PerformanceAgent:
             logger.info("[Step 14] 步骤间一致性检查通过")
         return report
 
-    @staticmethod
-    def _chapter_text(state: PerformanceState, key: str):
-        """组装报告时取某一章的正文。
-
-        唯一的例外是第四章（`indicator_analysis`）：步骤 7 的输出是「评分 JSON + 正文」，
-        整段拼进报告就是一段裸 JSON（批次 22 实测占报告 11.2%），所以优先取 `step7_prose`。
-        老会话没有这个字段，回退原文——宁可在报告里留着 JSON，也不能把章节清空。
-        """
-        if key == "indicator_analysis":
-            prose = (state.get("step7_prose") or "").strip()
-            if prose:
-                return prose
-        return state.get(key)
+    _chapter_text = staticmethod(report_sections.chapter_text)
 
     def _assemble_final_report(self, state: PerformanceState) -> str:
-        """从各步骤结果拼装最终绩效评价报告，支持自定义章节排序"""
-        sections = []
-
-        # 标题
-        project_name = state.get("project_name", "绩效评价报告")
-        sections.append(f"# {project_name}\n")
-
-        # 默认章节映射（章节编号 → 标题 → 内容key）
-        DEFAULT_CHAPTERS = [
-            ("一", "绩效评价工作开展情况", "work_introduction"),
-            ("二", "项目基本情况", "basic_info"),
-            ("三", "评价指标体系", "evaluation_table"),
-            ("四", "指标得分及分析", "indicator_analysis"),
-            ("五", "综合评价分析及结论", "comprehensive_evaluation"),
-            ("六", "主要经验做法", "experience_summary"),
-            ("七", "存在问题及原因分析", "problems_analysis"),
-            ("八", "改进建议", "suggestions"),
-        ]
-
-        # 检查是否有自定义章节排序
-        custom_order = state.get("report_section_order")
-        if custom_order and isinstance(custom_order, list):
-            # 使用自定义排序
-            ordered_chapters = []
-            for key in custom_order:
-                for num, name, content_key in DEFAULT_CHAPTERS:
-                    if content_key == key or f"{num}、{name}" == key:
-                        ordered_chapters.append((f"{num}、{name}", self._chapter_text(state, content_key)))
-                        break
-            chapter_map = ordered_chapters if ordered_chapters else [
-                (f"{num}、{name}", self._chapter_text(state, content_key))
-                for num, name, content_key in DEFAULT_CHAPTERS
-            ]
-        else:
-            chapter_map = [
-                (f"{num}、{name}", self._chapter_text(state, content_key))
-                for num, name, content_key in DEFAULT_CHAPTERS
-            ]
-
-        # 目录
-        toc = ["## 目 录\n"]
-        for title, _ in chapter_map:
-            toc.append(title)
-        sections.append("\n".join(toc))
-        sections.append("\n---\n")
-
-        for title, content_section in chapter_map:
-            clean_content = (content_section or "").strip()
-            # 过滤掉明显的错误消息
-            if "[调用失败" in clean_content or "[模型" in clean_content:
-                clean_content = "（本部分内容尚未生成，请检查AI模型配置后重新运行工作流）"
-            if not clean_content:
-                clean_content = "（本部分内容尚未生成）"
-
-            # 如果内容不以标题开头，添加标题
-            if not clean_content.startswith("#"):
-                sections.append(f"## {title}\n\n{clean_content}\n")
-            else:
-                sections.append(f"{clean_content}\n")
-
-        evidence_index = report_evidence_index(state.get("step_evidence", {}))
-        if evidence_index:
-            sections.append(evidence_index)
-        sections.append("\n---\n")
-        sections.append(f"*报告由 Performance Eval Agent 自动生成*")
-
-        return "\n".join(sections)
+        return report_sections.assemble(state)[0]
 
     # ─── 工具 ───────────────────────────────────────────
 
@@ -2407,10 +2328,9 @@ class PerformanceAgent:
             return None
         try:
             # 修复是内部补调：不流式（避免两份输出混在逐字流里），但要让等待的用户知道在重做
-            from backend.services import progress_bus
 
             sid = getattr(self, "session_id", "")
-            if sid and progress_bus.has_consumer(sid):
+            if sid and progress_bus.wants_deltas(sid):
                 progress_bus.push_delta(sid, step_number, "\n\n（输出未通过格式校验，正在重新生成结构化结果…）\n")
             messages = structured_output.repair_messages(step_number, content, outcome.errors)
             repaired = self._invoke_llm(messages, step_number, state, timeout=180, stream=False)

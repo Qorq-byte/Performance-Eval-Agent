@@ -1,33 +1,21 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
+    <link rel="icon" href="/static/shared/mark.svg" type="image/svg+xml">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="Performance Eval Agent - AI智能绩效评价系统，14步标准化评价流程，从资料整理到最终报告全自动生成。支持财政、人大、审计多视角分析，内置三级指标体系，一键导出Word/PDF专业报告。">
+    <meta name="description" content="Performance Eval Agent - AI 绩效评价系统，按 14 个步骤整理项目资料、构建指标、复核评分，导出 Word 或 PDF 报告。">
     <meta name="keywords" content="AI绩效评价,绩效评价报告,财政部门,指标体系,预算绩效,绩效管理,AI报告生成">
     <meta name="robots" content="index, follow">
     <meta property="og:title" content="Performance Eval Agent - AI智能绩效评价系统">
-    <meta property="og:description" content="AI驱动的全流程绩效评价，分钟级生成符合财政部规范的完整评价报告">
+    <meta property="og:description" content="整理项目资料、核对评分证据，生成可编辑的绩效评价报告。">
     <meta property="og:type" content="website">
     <title>Performance Eval Agent - AI智能绩效评价系统</title>
 
-    <!-- Preconnect for performance -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preconnect" href="https://db.onlinewebfonts.com">
-    <link rel="dns-prefetch" href="https://unpkg.com">
-
-    <!-- Fonts per design spec -->
-    <link rel="stylesheet" href="https://db.onlinewebfonts.com/c/04e6981992c0e2e7642af2074ebe3901?family=Helvetica+Now+Display+Bold" media="print" onload="this.media='all'">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
-
-    <!-- Lucide Icons (deferred) -->
-    <script src="https://unpkg.com/lucide@latest" defer></script>
-
     <style>
         :root {
-            --font-heading: 'Helvetica Now Display Bold', 'Inter', sans-serif;
-            --font-body: 'Inter', sans-serif;
+            --font-heading: var(--font-body);
+            --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
             --color-text: #192837;
             --color-accent: #7342E2;
             --color-login-bg: #F2F2EE;
@@ -35,12 +23,17 @@
         }
 
         * { margin: 0; padding: 0; box-sizing: border-box; }
-        html { scroll-behavior: smooth; }
+        html { scroll-behavior: smooth; scroll-padding-top:92px; }
+        :focus-visible { outline:3px solid var(--color-accent); outline-offset:4px; }
+        :is(a,button,summary) { -webkit-tap-highlight-color: transparent; }
+        .icon { flex:none; width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.85; stroke-linecap:round; stroke-linejoin:round; }
+        .logo-text { font-weight:700; }
+        .skip-content { position:fixed; top:12px; left:12px; padding:12px; border-radius:8px; background:white; z-index:120; }
+        .skip-content:not(:focus) { transform:translateY(-160%); }
 
         body {
             font-family: var(--font-body);
             color: var(--color-text);
-            overflow-x: hidden;
             -webkit-font-smoothing: antialiased;
             background: #F5F5F3;
         }
@@ -95,7 +88,7 @@
             gap: 36px;
             list-style: none;
         }
-        @media (min-width: 768px) { .nav-links { display: flex; } }
+        @media (min-width: 1040px) { .nav-links { display: flex; } }
         .nav-links a {
             color: var(--color-text);
             text-decoration: none;
@@ -113,7 +106,7 @@
             gap: 10px;
             z-index: 110;
         }
-        @media (min-width: 768px) { .nav-actions { display: flex; } }
+        @media (min-width: 1040px) { .nav-actions { display: flex; } }
 
         .btn-nav-primary {
             padding: 10px 20px;
@@ -167,7 +160,7 @@
             transition: background 0.2s;
         }
         .mobile-toggle:hover { background: rgba(25,40,55,0.04); }
-        @media (min-width: 768px) { .mobile-toggle { display: none; } }
+        @media (min-width: 1040px) { .mobile-toggle { display: none; } }
 
         /* Mobile Overlay */
         .mobile-overlay {
@@ -188,8 +181,12 @@
             position: fixed;
             top: 0; right: 0;
             width: min(88vw, 360px);
+            height: 100vh;
             height: 100dvh;
-            background: #CFC8C5;
+            overflow-y:auto;
+            overscroll-behavior:contain;
+            visibility:hidden;
+            background: #FAFAF8;
             z-index: 106;
             box-shadow: -12px 0 48px rgba(25,40,55,0.18);
             transform: translateX(100%);
@@ -197,7 +194,9 @@
             display: flex;
             flex-direction: column;
         }
-        .mobile-sheet.open { transform: translateX(0); }
+        .mobile-sheet.open { transform: translateX(0); visibility:visible; }
+        .mobile-sheet-close,.mobile-toggle { flex-shrink:0; }
+        .menu-open { overflow:hidden; }
 
         .mobile-sheet-header {
             display: flex;
@@ -243,13 +242,6 @@
             background: rgba(25,40,55,0.04);
             opacity: 1;
         }
-        /* Staggered animation delays for mobile nav items */
-        .mobile-sheet-nav a:nth-child(1) { transition-delay: 0.18s; }
-        .mobile-sheet-nav a:nth-child(2) { transition-delay: 0.25s; }
-        .mobile-sheet-nav a:nth-child(3) { transition-delay: 0.32s; }
-        .mobile-sheet-nav a:nth-child(4) { transition-delay: 0.39s; }
-        .mobile-sheet-nav a:nth-child(5) { transition-delay: 0.46s; }
-
         .mobile-sheet-cta {
             padding: 20px 24px;
             display: flex;
@@ -268,85 +260,47 @@
         .hero-section {
             position: relative;
             width: 100%;
-            min-height: 100vh;
+            display: grid;
+            align-items: center;
+            min-height: clamp(620px,85svh,880px);
             overflow: hidden;
-        }
-
-        /* Background video - per design spec: absolute inset-0, object-cover */
-        .hero-video {
-            position: absolute;
-            inset: 0;
-            width: 100%;
-            height: 100%;
-            object-fit: cover;
-            z-index: 0;
-            opacity: 0;
-            transition: opacity 0.6s ease;
-        }
-        .hero-video.loaded { opacity: 1; }
-
-        /* Fallback background shown when video is not available */
-        .hero-video-fallback {
-            position: absolute;
-            inset: 0;
-            z-index: 0;
-            background: linear-gradient(160deg, #E8E6E1 0%, #D5D3CE 20%, #C8C6C0 40%, #D9D6D1 60%, #E0DDD8 80%, #EAE8E3 100%);
-            background-size: 400% 400%;
-            animation: bgShift 12s ease-in-out infinite alternate;
-            will-change: background-position;
-        }
-        @keyframes bgShift {
-            0% { background-position: 0% 0%; }
-            50% { background-position: 100% 50%; }
-            100% { background-position: 0% 100%; }
-        }
-
-        /* Subtle gradient overlay to ensure dark text readability on video */
-        .hero-video-overlay {
-            position: absolute;
-            inset: 0;
-            z-index: 1;
             background:
-                linear-gradient(180deg, rgba(245,245,243,0.3) 0%, rgba(245,245,243,0.15) 30%, rgba(245,245,243,0.4) 100%);
+                radial-gradient(ellipse at 78% 36%, rgba(198,180,248,.42), transparent 46%),
+                radial-gradient(ellipse at 94% 90%, rgba(147,211,195,.22), transparent 42%),
+                linear-gradient(145deg, #fafaf8, #f4f1ed);
+
         }
 
-        /* Hero content container - per design: max-width 1280px, paddingTop clamp */
         .hero-content {
-            position: relative;
-            z-index: 2;
-            max-width: 1280px;
-            margin: 0 auto;
-            padding: clamp(40px, 8vw, 72px) 20px 0;
-            width: 100%;
+            width:100%; max-width:1280px; margin:0 auto; padding:126px 32px 84px;
+            display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);
+            align-items:center; gap:clamp(32px,6vw,80px);
         }
-        @media (min-width: 640px) { .hero-content { padding-left: 32px; padding-right: 32px; } }
-
-        /* Content block capped at max-width 560px */
-        .hero-text-block {
-            max-width: 560px;
-        }
-
-        /* Hero Heading - exact per design spec */
         .hero-heading {
-            font-family: var(--font-heading);
-            font-size: clamp(1.65rem, 5vw, 3rem);
-            line-height: 1.05;
-            letter-spacing: -0.01em;
-            color: var(--color-text);
-            margin-bottom: 24px;
-            font-weight: 700;
+            font-family:var(--font-heading); font-size:clamp(2.25rem,5.1vw,4.1rem);
+            line-height:1.2; letter-spacing:-.025em; font-weight:750;
+            color:var(--color-text); margin-bottom:24px; text-wrap:balance;
         }
-        .hero-heading .icon-inline {
-            display: inline-block;
-            vertical-align: middle;
-            position: relative;
-            top: -2px;
-            width: 24px;
-            height: 24px;
-            color: var(--color-text);
+        .hero-heading span { display:block; }
+        .hero-heading em { color:var(--color-accent); font-style:normal; }
+        .hero-kicker { display:flex; align-items:center; gap:10px; color:#56319c; font-size:.9rem; font-weight:650; margin-bottom:22px; }
+        .hero-kicker::before { content:""; width:28px; height:2px; background:currentColor; }
+        .hero-guide {
+            position:relative; padding:clamp(22px,3vw,36px); max-width:490px; width:100%;
+            border-radius:24px; border:1px solid rgba(255,255,255,.95);
+            background:rgba(255,255,255,.88); box-shadow:0 18px 56px rgba(67,46,111,.09);
         }
+        .guide-heading { display:flex; gap:12px; align-items:center; justify-content:space-between; margin-bottom:14px; }
+        .guide-heading h2 { font-size:1.1rem; }
+        .guide-heading span { font-size:.8rem; color:#6443a9; background:#efe9ff; padding:5px 10px; border-radius:16px; }
+        .guide-item { display:grid; grid-template-columns:48px 1fr; align-items:center; gap:14px; padding:18px 0; }
+        .guide-item+.guide-item { border-top:1px solid #e9e6f0; }
+        .guide-item .feature-icon { margin:0; }
+        .guide-item h3 { font-size:1rem; margin-bottom:5px; font-weight:650; }
+        .guide-item p { color:#566272; line-height:1.55; font-size:.86rem; }
+        .guide-link { display:inline-flex; align-items:center; gap:8px; font-size:.88rem; font-weight:600; text-decoration:none; color:#5934b5; padding-top:8px; }
+        .guide-link:hover { text-decoration:underline; }
 
-        /* Hero Subtext - exact per design spec */
         .hero-subtext {
             font-family: var(--font-body);
             font-size: clamp(0.9rem, 2.5vw, 1.1rem);
@@ -407,14 +361,14 @@
         }
 
         /* ===== FADE-UP ANIMATIONS ===== */
-        .fade-up {
+        .motion-enabled .fade-up {
             opacity: 0;
             transform: translateY(28px) translateZ(0);
             transition: opacity 0.6s cubic-bezier(0.22, 1, 0.36, 1),
                         transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
             will-change: transform, opacity;
         }
-        .fade-up.visible { opacity: 1; transform: translateY(0) translateZ(0); }
+        .motion-enabled .fade-up.visible { opacity: 1; transform: translateY(0) translateZ(0); }
         .fade-up.d0 { transition-delay: 0.00s; }
         .fade-up.d1 { transition-delay: 0.15s; }
         .fade-up.d2 { transition-delay: 0.30s; }
@@ -465,7 +419,7 @@
         /* ===== FEATURES GRID ===== */
         .features-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(min(260px,100%), 1fr));
             gap: 18px;
         }
         .feature-card {
@@ -610,26 +564,74 @@
         }
         .footer-copy {
             font-size: 13px;
-            color: rgba(25,40,55,0.4);
+            color: #596572;
         }
         .footer-links {
             display: flex;
+            flex-wrap:wrap;
             gap: 22px;
             list-style: none;
         }
         .footer-links a {
             font-size: 13px;
-            color: rgba(25,40,55,0.4);
+            color: #596572;
             text-decoration: none;
             transition: color 0.2s;
         }
         .footer-links a:hover { color: var(--color-text); }
+
+        .help-list { max-width:800px; margin:0 auto; }
+        .help-list details { padding:18px 0; border-bottom:1px solid #d8dbe2; }
+        .help-list summary { font-weight:600; line-height:1.5; cursor:pointer; }
+        .help-list p { margin-top:10px; line-height:1.8; color:#52606d; }
+        .cta-card h2,.section-title,.workflow-step-name { text-wrap:balance; }
+        @media (max-width:960px) {
+            .hero-content { grid-template-columns:1fr; padding:118px 28px 60px; gap:42px; }
+            .hero-guide { max-width:none; padding:24px; }
+            .hero-text-block { max-width:680px; }
+            .hero-heading { font-size:clamp(2rem,7.4vw,3.6rem); }
+            .hero-steps { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; }
+            .guide-item { grid-template-columns:1fr; align-content:start; padding:8px 0; }
+            .guide-item+.guide-item { border-top:none; }
+        }
+        @media (max-width:620px) {
+            .hero-content { padding:104px 20px 44px; gap:30px; }
+            .hero-heading { font-size:clamp(1.8rem,10vw,2.85rem); margin-bottom:16px; }
+            .hero-kicker { margin-bottom:16px; }
+            .hero-subtext { margin-bottom:24px; }
+            .hero-cta-group :is(.btn-hero-cta,.btn-hero-secondary) { min-width:0; flex:1; gap:8px; padding:14px 8px; justify-content:center; white-space:nowrap; font-size:.9rem; }
+            .hero-steps { display:block; }
+            .guide-item { grid-template-columns:40px 1fr; padding:12px 0; }
+            .guide-item+.guide-item { border-top:1px solid #e9e6f0; }
+            .guide-item .feature-icon { width:40px; height:40px; }
+            .guide-heading { margin-bottom:6px; }
+            .hero-guide { padding:20px; border-radius:18px; }
+            .cta-card { padding:30px 16px; }
+            .cta-section { padding:40px 18px; }
+            .footer-links { gap:14px; }
+            .mobile-sheet-header { padding:18px 14px; }
+            .logo-text { font-size:clamp(.8rem,3.9vw,1rem); }
+            .logo-svg { width:26px; height:26px; }
+            .workflow-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+            .workflow-step { padding:14px 10px; }
+        }
+        @media (max-width:340px) {
+            .hero-cta-group { flex-direction:column; }
+            .guide-heading { flex-wrap:wrap; }
+            .mobile-sheet-header .logo-link { gap:6px; }
+        }
+        @media (prefers-reduced-motion:reduce) {
+            html { scroll-behavior:auto; }
+            * { transition:none!important; animation:none!important; }
+            .motion-enabled .fade-up { opacity:1; transform:none; }
+        }
     </style>
 </head>
 <body>
+    <a class="skip-content" href="#overview">跳至主要内容</a>
 
     <!-- ========== NAVBAR ========== -->
-    <nav class="navbar" id="navbar">
+    <nav class="navbar" id="navbar" aria-label="首页导航">
         <div class="navbar-inner">
             <!-- Logo (exact SVG from design spec) -->
             <a href="/" class="logo-link">
@@ -644,19 +646,19 @@
                 <li><a href="#features">核心功能</a></li>
                 <li><a href="#workflow">评价流程</a></li>
                 <li><a href="/client">进入系统</a></li>
-                <li><a href="#about">动态</a></li>
-                <li><a href="#cta">帮助</a></li>
+                <li><a href="#about">系统亮点</a></li>
+                <li><a href="#help">使用帮助</a></li>
             </ul>
 
             <!-- Right action buttons -->
             <div class="nav-actions">
-                <a href="/login" class="btn-nav-primary">免费注册</a>
+                <a href="/login?tab=register" class="btn-nav-primary">注册账号</a>
                 <a href="/login" class="btn-nav-secondary">登录</a>
             </div>
 
             <!-- Mobile hamburger -->
-            <button class="mobile-toggle" id="mobileToggle" onclick="toggleMobileMenu()" aria-label="菜单">
-                <i data-lucide="menu" style="width:22px;height:22px"></i>
+            <button class="mobile-toggle" id="mobileToggle" onclick="toggleMobileMenu()" aria-label="打开菜单" aria-controls="mobileSheet" aria-expanded="false">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6H21 M3 12H21 M3 18H21"/></svg>
             </button>
         </div>
     </nav>
@@ -665,7 +667,7 @@
     <div class="mobile-overlay" id="mobileOverlay" onclick="toggleMobileMenu()"></div>
 
     <!-- Mobile Sheet - exact per design spec -->
-    <div class="mobile-sheet" id="mobileSheet">
+    <div class="mobile-sheet" id="mobileSheet" role="dialog" aria-label="移动导航" aria-modal="true" aria-hidden="true" inert>
         <div class="mobile-sheet-header">
             <div class="logo-link">
                 <svg class="logo-svg" xmlns="http://www.w3.org/2000/svg" fill="none" overflow="visible" viewBox="0 0 256 256">
@@ -673,8 +675,8 @@
                 </svg>
                 <span class="logo-text">Performance Eval Agent</span>
             </div>
-            <button class="mobile-sheet-close" onclick="toggleMobileMenu()">
-                <i data-lucide="x" style="width:20px;height:20px"></i>
+            <button class="mobile-sheet-close" id="closeMobileMenu" aria-label="关闭菜单" onclick="toggleMobileMenu()">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5L19 19 M19 5L5 19"/></svg>
             </button>
         </div>
         <div class="mobile-sheet-divider"></div>
@@ -682,48 +684,51 @@
             <a href="#features" onclick="toggleMobileMenu()">核心功能</a>
             <a href="#workflow" onclick="toggleMobileMenu()">评价流程</a>
             <a href="/client" onclick="toggleMobileMenu()">进入系统</a>
-            <a href="#about" onclick="toggleMobileMenu()">动态</a>
-            <a href="#cta" onclick="toggleMobileMenu()">帮助</a>
+            <a href="#about" onclick="toggleMobileMenu()">系统亮点</a>
+            <a href="#help" onclick="toggleMobileMenu()">使用帮助</a>
         </div>
         <div class="mobile-sheet-cta">
-            <a href="/login" class="btn-nav-primary">免费注册</a>
+            <a href="/login?tab=register" class="btn-nav-primary">注册账号</a>
             <a href="/login" class="btn-nav-secondary">登录</a>
         </div>
     </div>
 
-    <!-- ========== HERO SECTION ========== -->
-    <section class="hero-section">
-        <!-- Background video per design spec -->
-        <div class="hero-video-fallback"></div>
-        <video class="hero-video" id="heroVideo" autoplay loop muted playsinline preload="metadata" loading="lazy">
-            <source src="https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260518_003132_8b7edcb6-c64d-4a52-a9ca-879942e122ad.mp4" type="video/mp4">
-        </video>
-        <div class="hero-video-overlay"></div>
-
-        <!-- Hero content per design layout spec -->
+    <main id="overview" tabindex="-1">
+    <section class="hero-section" aria-labelledby="hero-title">
         <div class="hero-content">
             <div class="hero-text-block">
-                <h1 class="hero-heading fade-up d0">
-                    用人工智能
-                    <i data-lucide="zap" class="icon-inline"></i>
-                    驱动绩效评价
-                    <br>高效精准智能
+                <div class="hero-kicker fade-up d0">项目绩效评价工作台</div>
+                <h1 class="hero-heading fade-up d0" id="hero-title">
+                    <span>用人工智能</span><span>驱动<em>绩效评价</em></span>
                 </h1>
                 <p class="hero-subtext fade-up d1">
-                    14步标准化评价流程，从资料整理到最终报告全自动生成。
-                    支持财政、人大、审计多视角分析，内置三级指标体系，一键导出Word/PDF专业报告。
+                    从整理资料到导出报告，14 个步骤串联项目评价。按指标核对评分依据，保留人工复核记录，随时回到上次进度。
                 </p>
                 <div class="hero-cta-group fade-up d2">
-                    <a href="/login" class="btn-hero-cta">
-                        免费开始使用
-                        <i data-lucide="arrow-right-circle" style="width:20px;height:20px"></i>
+                    <a href="/login?tab=register" class="btn-hero-cta" data-entry>
+                        <span>注册并开始</span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12H20 M14 6L20 12L14 18"/></svg>
                     </a>
-                    <a href="#features" class="btn-hero-secondary">
-                        <i data-lucide="play-circle" style="width:18px;height:18px"></i>
-                        了解更多
-                    </a>
+                    <a href="#features" class="btn-hero-secondary"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3A9 9 0 1 1 12 21A9 9 0 1 1 12 3 M9.5 8L16 12L9.5 16Z"/></svg>了解功能</a>
                 </div>
             </div>
+            <aside class="hero-guide fade-up d1" aria-labelledby="guide-heading">
+                <div class="guide-heading"><h2 id="guide-heading">一次评价如何完成</h2><span>14 步</span></div>
+                <div class="hero-steps">
+                    <div class="guide-item">
+                        <div class="feature-icon purple"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 2H14L19 7V22H5Z M14 2V7H19 M8 11H16 M8 15H16 M8 19H12"/></svg></div>
+                        <div><h3>整理项目资料</h3><p>上传项目文件，核对资料清单与提取的关键数据。</p></div>
+                    </div>
+                    <div class="guide-item">
+                        <div class="feature-icon blue"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3A2 2 0 1 1 6 7A2 2 0 1 1 6 3 M6 17A2 2 0 1 1 6 21A2 2 0 1 1 6 17 M18 3A2 2 0 1 1 18 7A2 2 0 1 1 18 3 M6 7V17 M18 7Q18 14 12 14Q6 14 6 17"/></svg></div>
+                        <div><h3>确定指标与评分</h3><p>复核三级指标、分值和评分标准，逐项确认得分。</p></div>
+                    </div>
+                    <div class="guide-item">
+                        <div class="feature-icon green"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 5H5V22H19V5H15 M9 3H15V7H9Z M8 14L11 17L16 11"/></svg></div>
+                        <div><h3>复核并导出报告</h3><p>核对问题与建议，调整章节和样式，导出 Word 或 PDF。</p></div>
+                    </div>
+                </div>
+                <a class="guide-link" href="#workflow">查看全部步骤 <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12H20 M14 6L20 12L14 18"/></svg></a>
+            </aside>
         </div>
     </section>
 
@@ -732,35 +737,35 @@
         <div class="section-container">
             <span class="section-label fade-up">核心功能</span>
             <h2 class="section-title fade-up d1">AI驱动的全流程绩效评价</h2>
-            <p class="section-desc fade-up d2">基于LangGraph状态图引擎与大语言模型，实现从数据采集到报告导出的完整智能化闭环</p>
+            <p class="section-desc fade-up d2">围绕资料、指标、问卷与报告，逐项核对评价结果。</p>
             <div class="features-grid">
                 <div class="feature-card fade-up d0">
-                    <div class="feature-icon purple"><i data-lucide="file-text" style="width:20px;height:20px"></i></div>
+                    <div class="feature-icon purple"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 2H14L19 7V22H5Z M14 2V7H19 M8 11H16 M8 15H16 M8 19H12"/></svg></div>
                     <h3>智能文件解析</h3>
                     <p>支持 PDF / Word / Excel / TXT / 图片等多格式文件上传，自动提取关键信息</p>
                 </div>
                 <div class="feature-card fade-up d0">
-                    <div class="feature-icon green"><i data-lucide="git-branch" style="width:20px;height:20px"></i></div>
+                    <div class="feature-icon green"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3A2 2 0 1 1 6 7A2 2 0 1 1 6 3 M6 17A2 2 0 1 1 6 21A2 2 0 1 1 6 17 M18 3A2 2 0 1 1 18 7A2 2 0 1 1 18 3 M6 7V17 M18 7Q18 14 12 14Q6 14 6 17"/></svg></div>
                     <h3>三级指标体系</h3>
                     <p>自动构建项目支出绩效评价三级指标体系，含分值分配与评分标准</p>
                 </div>
                 <div class="feature-card fade-up d1">
-                    <div class="feature-icon blue"><i data-lucide="eye" style="width:20px;height:20px"></i></div>
+                    <div class="feature-icon blue"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z M12 8.5A3.5 3.5 0 1 0 12 15.5A3.5 3.5 0 1 0 12 8.5"/></svg></div>
                     <h3>多视角分析</h3>
                     <p>支持财政视角、人大视角、审计视角三方面分析，自动提取扣分项</p>
                 </div>
                 <div class="feature-card fade-up d1">
-                    <div class="feature-icon amber"><i data-lucide="clipboard-check" style="width:20px;height:20px"></i></div>
+                    <div class="feature-icon amber"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 5H5V22H19V5H15 M9 3H15V7H9Z M8 14L11 17L16 11"/></svg></div>
                     <h3>智能问卷生成</h3>
                     <p>基于指标体系自动生成里克特5级量表问卷，支持在线填写与结果汇总</p>
                 </div>
                 <div class="feature-card fade-up d1">
-                    <div class="feature-icon purple"><i data-lucide="settings-2" style="width:20px;height:20px"></i></div>
+                    <div class="feature-icon purple"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7H9 M13 7H20 M11 5A2 2 0 1 1 11 9A2 2 0 1 1 11 5 M4 17H13 M17 17H20 M15 15A2 2 0 1 1 15 19A2 2 0 1 1 15 15"/></svg></div>
                     <h3>模型灵活切换</h3>
                     <p>支持多种大模型，可调节温度和参数，满足不同场景需求</p>
                 </div>
                 <div class="feature-card fade-up d1">
-                    <div class="feature-icon green"><i data-lucide="download" style="width:20px;height:20px"></i></div>
+                    <div class="feature-icon green"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3V15 M6 10L12 16L18 10 M4 16V21H20V16"/></svg></div>
                     <h3>一键导出报告</h3>
                     <p>支持Word和PDF双格式导出，包含8大标准章节，排版规范</p>
                 </div>
@@ -773,7 +778,7 @@
         <div class="section-container">
             <span class="section-label fade-up">评价流程</span>
             <h2 class="section-title fade-up d1">14步标准化工作流</h2>
-            <p class="section-desc fade-up d2">从资料整理到最终报告组装，AI自动完成全部14个步骤，关键节点支持人工审核确认</p>
+            <p class="section-desc fade-up d2">查看每一步的产出，按需在关键节点暂停并复核。</p>
             <div class="workflow-grid">
                 <div class="workflow-step fade-up d0"><div class="workflow-step-num">1</div><div class="workflow-step-name">整理所需资料清单</div></div>
                 <div class="workflow-step fade-up d0"><div class="workflow-step-num">2</div><div class="workflow-step-name">提取核心有效信息</div></div>
@@ -799,23 +804,37 @@
             <span class="section-label fade-up">系统亮点</span>
             <h2 class="section-title fade-up d1">为什么选择 Performance Eval Agent</h2>
             <p class="section-desc fade-up d2" style="margin:0 auto 40px">
-                传统绩效评价耗时数周，Performance Eval Agent 利用AI大模型将整个过程压缩至分钟级。
-                上传资料即可自动生成符合财政部规范的完整评价报告。
+                评价材料、评分依据和报告章节保存在同一工作流中，便于逐项复核，回看已完成的分析。
             </p>
             <div style="display:flex;flex-wrap:wrap;gap:28px;justify-content:center">
                 <div class="fade-up d0" style="text-align:center">
-                    <div style="font-family:var(--font-heading);font-size:36px;color:var(--color-accent);letter-spacing:-0.02em">分钟级</div>
-                    <div style="font-size:13px;color:rgba(25,40,55,0.5);margin-top:6px">报告生成速度</div>
+                    <div style="font-family:var(--font-heading);font-size:36px;color:var(--color-accent);letter-spacing:-0.02em">14 步</div>
+                    <div style="font-size:13px;color:rgba(25,40,55,0.5);margin-top:6px">评价工作流</div>
                 </div>
                 <div class="fade-up d1" style="text-align:center">
-                    <div style="font-family:var(--font-heading);font-size:36px;color:var(--color-accent);letter-spacing:-0.02em">3级</div>
+                    <div style="font-family:var(--font-heading);font-size:36px;color:var(--color-accent);letter-spacing:-0.02em">3 级</div>
                     <div style="font-size:13px;color:rgba(25,40,55,0.5);margin-top:6px">层次化指标体系</div>
                 </div>
                 <div class="fade-up d2" style="text-align:center">
-                    <div style="font-family:var(--font-heading);font-size:36px;color:var(--color-accent);letter-spacing:-0.02em">3视角</div>
-                    <div style="font-size:13px;color:rgba(25,40,55,0.5);margin-top:6px">多维分析维度</div>
+                    <div style="font-family:var(--font-heading);font-size:36px;color:var(--color-accent);letter-spacing:-0.02em">3 种</div>
+                    <div style="font-size:13px;color:rgba(25,40,55,0.5);margin-top:6px">分析视角</div>
                 </div>
             </div>
+        </div>
+    </section>
+
+    <section class="page-section" id="help" aria-labelledby="help-title">
+        <div class="help-list">
+            <h2 id="help-title" class="section-title">使用帮助</h2>
+            <details><summary>第一次使用，从哪里开始？</summary>
+                <p>注册后登录工作台，新建评价项目，填写项目信息并上传资料。确认资料清单后启动工作流。</p>
+            </details>
+            <details><summary>如何查看已生成的内容？</summary>
+                <p>打开工作流，选中需要查看的步骤。生成还在继续时也能阅读前面的结果。需要核对分值时，请同时检查评分标准与原始资料。</p>
+            </details>
+            <details><summary>报告需要修改时怎么办？</summary>
+                <p>在报告编辑页修改并保存正文。若评分或章节顺序有变化，请回到工作流核对受影响的步骤，再重新组装和导出报告。</p>
+            </details>
         </div>
     </section>
 
@@ -823,15 +842,15 @@
     <section class="cta-section" id="cta">
         <div class="cta-card fade-up">
             <span class="section-label">开始使用</span>
-            <h2>准备好提升绩效评价效率了吗？</h2>
-            <p>注册账号即可免费体验AI驱动的全流程绩效评价。上传资料，14步自动完成，专业报告一键导出。</p>
-            <a href="/login" class="btn-hero-cta">
-                免费开始使用
-                <i data-lucide="arrow-right-circle" style="width:20px;height:20px"></i>
+            <h2>开始新的评价项目</h2>
+            <p>登录工作台上传资料，或从历史工作流中继续已有项目。</p>
+            <a href="/login" class="btn-hero-cta" data-entry>
+                <span>登录工作台</span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12H20 M14 6L20 12L14 18"/></svg>
             </a>
         </div>
     </section>
 
+    </main>
     <!-- ========== FOOTER ========== -->
     <footer class="footer">
         <div class="footer-inner">
@@ -840,12 +859,14 @@
                 <li><a href="/login">登录</a></li>
                 <li><a href="/client">客户端</a></li>
                 <li><a href="/admin">管理端</a></li>
-                <li><a href="#">隐私政策</a></li>
-                <li><a href="#">服务条款</a></li>
+                <li><a href="#workflow">评价流程</a></li>
+                <li><a href="#help">使用帮助</a></li>
             </ul>
         </div>
     </footer>
 
+    <script src="/static/shared/config.js"></script>
+    <script src="/static/shared/api.js"></script>
     <script>
         // ===== NAVBAR SCROLL (throttled) =====
         var navbar = document.getElementById('navbar');
@@ -861,27 +882,39 @@
             }
         });
 
-        // ===== MOBILE MENU =====
         var mobileOpen = false;
         function toggleMobileMenu() {
             mobileOpen = !mobileOpen;
             var sheet = document.getElementById('mobileSheet');
-            var overlay = document.getElementById('mobileOverlay');
-            var btn = document.getElementById('mobileToggle');
-            if (mobileOpen) {
-                sheet.classList.add('open');
-                overlay.classList.add('open');
-                btn.innerHTML = '<i data-lucide="x" style="width:22px;height:22px"></i>';
-            } else {
-                sheet.classList.remove('open');
-                overlay.classList.remove('open');
-                btn.innerHTML = '<i data-lucide="menu" style="width:22px;height:22px"></i>';
-            }
-            try{lucide.createIcons()}catch(e){};
+            var button = document.getElementById('mobileToggle');
+            sheet.inert = !mobileOpen;
+            sheet.setAttribute('aria-hidden', String(!mobileOpen));
+            sheet.classList.toggle('open', mobileOpen);
+            document.getElementById('mobileOverlay').classList.toggle('open', mobileOpen);
+            document.body.classList.toggle('menu-open', mobileOpen);
+            button.setAttribute('aria-expanded', String(mobileOpen));
+            if (mobileOpen) document.getElementById('closeMobileMenu').focus();
+            else button.focus({preventScroll:true});
         }
+        document.addEventListener('keydown', function(event) {
+            if (!mobileOpen) return;
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                toggleMobileMenu();
+            } else if (event.key === 'Tab') {
+                var items = document.getElementById('mobileSheet').querySelectorAll('button,a[href]');
+                var first = items[0], last = items[items.length - 1];
+                if (document.activeElement === (event.shiftKey ? first : last)) {
+                    event.preventDefault();
+                    (event.shiftKey ? last : first).focus();
+                }
+            }
+        });
+        window.matchMedia('(min-width:1040px)').addEventListener('change', function(event) {
+            if (event.matches && mobileOpen) toggleMobileMenu();
+        });
 
-        // ===== SCROLL ANIMATIONS =====
-        (function() {
+        if ('IntersectionObserver' in window && !window.matchMedia('(prefers-reduced-motion:reduce)').matches) {
             var observer = new IntersectionObserver(function(entries) {
                 entries.forEach(function(entry) {
                     if (entry.isIntersecting) {
@@ -889,43 +922,28 @@
                         observer.unobserve(entry.target);
                     }
                 });
-            }, { threshold: 0.1, rootMargin: '0px 0px -30px 0px' });
+            }, { threshold:0.05 });
+            document.querySelectorAll('.fade-up').forEach(function(el) { observer.observe(el); });
+            document.documentElement.classList.add('motion-enabled');
+        }
 
-            document.querySelectorAll('.fade-up').forEach(function(el) {
-                observer.observe(el);
+        // 只更新首页入口，页面鉴权仍由目标页面和服务器执行。
+        function updateHomeEntries() {
+            var signedIn = !!WBApi.getToken();
+            var admin = signedIn && WBApi.getUser()?.role === 'admin';
+            var actions = signedIn
+                ? (admin ? '<a href="/admin" class="btn-nav-secondary">管理后台</a>' : '') +
+                    '<a href="/client" class="btn-nav-primary">进入工作台</a>'
+                : '<a href="/login?tab=register" class="btn-nav-primary">注册账号</a><a href="/login" class="btn-nav-secondary">登录</a>';
+            document.querySelectorAll('.nav-actions,.mobile-sheet-cta').forEach(function(el){el.innerHTML=actions});
+            document.querySelectorAll('[data-entry]').forEach(function(link,i) {
+                link.href = signedIn ? '/client' : (i ? '/login' : '/login?tab=register');
+                link.querySelector('span').textContent = signedIn ? '进入工作台' : (i ? '登录工作台' : '注册并开始');
             });
-        })();
-
-        // ===== LOGIN STATE CHECK =====
-        (function() {
-            var token = sessionStorage.getItem('token') || localStorage.getItem('token');
-            if (token) {
-                var navActions = document.querySelector('.nav-actions');
-                var mobileCta = document.querySelector('.mobile-sheet-cta');
-                var html = '<a href="/client" class="btn-nav-secondary">进入系统</a>' +
-                           '<a href="/client" class="btn-nav-primary">控制台</a>';
-                if (navActions) navActions.innerHTML = html;
-                if (mobileCta) mobileCta.innerHTML = '<a href="/client" class="btn-nav-primary">进入控制台</a>';
-                try{lucide.createIcons()}catch(e){};
-            }
-        })();
-
-        // ===== HERO VIDEO LOAD DETECTION =====
-        (function() {
-            var video = document.getElementById('heroVideo');
-            if (video) {
-                video.addEventListener('loadeddata', function() {
-                    video.classList.add('loaded');
-                });
-                setTimeout(function() {
-                    if (!video.classList.contains('loaded')) {
-                        video.style.display = 'none';
-                    }
-                }, 4000);
-            }
-        })();
-
-        try{lucide.createIcons()}catch(e){};
+        }
+        updateHomeEntries();
+        window.addEventListener('pageshow', updateHomeEntries);
+        window.addEventListener('storage', updateHomeEntries);
     </script>
 </body>
 </html>

@@ -1,20 +1,16 @@
-/* Performance Eval Agent · 登录页脚本
- * 抽离后页面可 no-store，脚本走 /static 协商缓存。
- * 注意：Tailwind 的配置块仍留在页面里（必须在 CDN 之后、且在样式生成之前）。
- */
-        // ===== REDIRECT LOGIC =====
-        var REDIRECT_URL = getQueryParam('redirect') || getQueryParam('next') || '/client';
-
-        function getQueryParam(name) {
-            const params = new URLSearchParams(window.location.search);
-            return params.get(name);
-        }
+/* 登录与注册共享同一套请求、身份和跳转规则。 */
+        const query = new URLSearchParams(location.search);
+        const requested = query.get('redirect') || query.get('next');
+        const desktopMotion = window.matchMedia('(min-width: 1024px) and (prefers-reduced-motion: no-preference)');
+        const field = id => document.getElementById(id);
+        let submitting = false;
+        let pendingFrame = false;
+        let blurTimer;
 
         // ===== GLOBAL STATE =====
         let mouseX = 0, mouseY = 0;
         let isTyping = false;
         let isLookingAtEachOther = false;
-        let isPurplePeeking = false;
         let showPassword = false;
         let passwordLength = 0;
         const purpleChar = document.getElementById('purpleChar');
@@ -25,9 +21,15 @@
 
         // ===== MOUSE TRACKING =====
         document.addEventListener('mousemove', (e) => {
+            if (!desktopMotion.matches || document.hidden) return;
             mouseX = e.clientX;
             mouseY = e.clientY;
-            updateAllEyes();
+            if (pendingFrame) return;
+            pendingFrame = true;
+            requestAnimationFrame(() => {
+                pendingFrame = false;
+                updateBodyLean();
+            });
         });
 
         function getEyeCenter(el) {
@@ -45,10 +47,11 @@
         }
 
         function updateAllEyes() {
+            if (!desktopMotion.matches || document.hidden) return;
             purpleEyes.querySelectorAll('.eye-white .pupil').forEach(p => {
                 const pos = calcPupil(p.parentElement, 5,
-                    (showPassword && passwordLength > 0) ? (isPurplePeeking ? 4 : -4) : (isLookingAtEachOther ? 3 : undefined),
-                    (showPassword && passwordLength > 0) ? (isPurplePeeking ? 5 : -4) : (isLookingAtEachOther ? 4 : undefined));
+                    (showPassword && passwordLength > 0) ? -4 : (isLookingAtEachOther ? 3 : undefined),
+                    (showPassword && passwordLength > 0) ? -4 : (isLookingAtEachOther ? 4 : undefined));
                 p.style.transform = `translate(${pos.x}px, ${pos.y}px)`;
             });
 
@@ -83,6 +86,7 @@
         }
 
         function updateBodyLean() {
+            if (!desktopMotion.matches || document.hidden) return;
             const blackChar = document.getElementById('blackChar');
             const orangeChar = document.getElementById('orangeChar');
             const yellowChar = document.getElementById('yellowChar');
@@ -111,9 +115,9 @@
             updateAllEyes();
         }
 
-        setInterval(updateBodyLean, 100);
-
         function onFieldFocus() {
+            if (!desktopMotion.matches) return;
+            clearTimeout(blurTimer);
             isTyping = true;
             isLookingAtEachOther = true;
             purpleChar.style.height = '440px';
@@ -123,8 +127,9 @@
         }
 
         function onFieldBlur() {
+            if (!desktopMotion.matches) return;
             isTyping = false;
-            setTimeout(() => {
+            blurTimer = setTimeout(() => {
                 isLookingAtEachOther = false;
                 purpleChar.style.height = '400px';
                 purpleEyes.style.left = '45px'; purpleEyes.style.top = '40px';
@@ -134,6 +139,7 @@
         }
 
         function onFieldInput() {
+            if (!desktopMotion.matches) return;
             isTyping = isLookingAtEachOther = true;
             purpleChar.style.height = '440px';
             purpleEyes.style.left = '55px'; purpleEyes.style.top = '65px';
@@ -148,7 +154,8 @@
         }
 
         function onPasswordInput() {
-            passwordLength = (document.getElementById('loginPassword').value || '').length;
+            if (!desktopMotion.matches) return;
+            passwordLength = field('loginPassword').value.length;
             if (!showPassword && passwordLength > 0) {
                 isTyping = isLookingAtEachOther = true;
                 purpleChar.style.height = '440px';
@@ -165,300 +172,205 @@
             updateAllEyes();
         }
 
-        function togglePassword(fieldId, btn) {
-            const field = document.getElementById(fieldId);
-            const vis = field.type === 'text';
-            field.type = vis ? 'password' : 'text';
-            showPassword = !vis;
-            passwordLength = field.value.length;
-            const icon = btn.querySelector('i');
-            icon.setAttribute('data-lucide', showPassword ? 'eye-off' : 'eye');
-            lucide.createIcons();
-            if (showPassword && passwordLength > 0) {
-                purpleChar.style.height = '400px';
-                purpleEyes.style.left = '20px'; purpleEyes.style.top = '35px';
-                blackEyes.style.left = '10px'; blackEyes.style.top = '28px';
-                orangeEyes.style.left = '50px'; orangeEyes.style.top = '85px';
-                yellowEyes.style.left = '20px'; yellowEyes.style.top = '35px';
-            }
-            updateAllEyes();
+        function maskPassword(id,visible) {
+            const control = field(id);
+            control.type = visible ? 'text' : 'password';
+            const button = field(id + 'Toggle');
+            button.setAttribute('aria-pressed', String(visible));
+            button.setAttribute('aria-label', visible ? '隐藏密码' : '显示密码');
+            button.textContent = visible ? '隐藏' : '显示';
         }
 
-        // Blinking
-        (function blink(id) {
-            const fn = () => {
-                const eyes = document.querySelectorAll('#' + id + ' .eye-white');
-                eyes.forEach(e => e.style.height = '2px');
-                setTimeout(() => {
-                    eyes.forEach(e => e.style.height = '');
-                    setTimeout(fn, Math.random() * 4000 + 3000);
-                }, 150);
-            };
-            setTimeout(fn, Math.random() * 4000 + 3000);
-        })('purpleEyes');
+        function togglePassword(id) {
+            showPassword = field(id).type === 'password';
+            maskPassword(id, showPassword);
+            passwordLength = field(id).value.length;
+            updateBodyLean();
+        }
 
-        (function blink(id) {
-            const fn = () => {
-                const eyes = document.querySelectorAll('#' + id + ' .eye-white');
-                eyes.forEach(e => e.style.height = '2px');
-                setTimeout(() => {
-                    eyes.forEach(e => e.style.height = '');
-                    setTimeout(fn, Math.random() * 4000 + 3000);
-                }, 150);
-            };
-            setTimeout(fn, Math.random() * 4000 + 3000);
-        })('blackEyes');
+        // 保留原有角色反馈，窄屏、隐藏页面和减少动态效果模式下不执行动画。
+        function blink(id) {
+            setTimeout(() => {
+                if (desktopMotion.matches && !document.hidden) {
+                    const eyes = field(id).querySelectorAll('.eye-white');
+                    eyes.forEach(eye => eye.style.height = '2px');
+                    setTimeout(() => eyes.forEach(eye => eye.style.height = ''), 150);
+                }
+                if (desktopMotion.matches) blink(id);
+            }, Math.random() * 4000 + 3000);
+        }
+        function startMotion() {
+            if (!desktopMotion.matches) return;
+            blink('purpleEyes');
+            blink('blackEyes');
+            updateBodyLean();
+        }
+        desktopMotion.addEventListener('change', startMotion);
+        startMotion();
 
-        // Peeking
-        setInterval(() => {
-            if (showPassword && passwordLength > 0 && !isPurplePeeking) {
-                setTimeout(() => {
-                    isPurplePeeking = true; updateAllEyes();
-                    setTimeout(() => { isPurplePeeking = false; updateAllEyes(); }, 800);
-                }, Math.random() * 3000 + 2000);
-            }
-        }, 5000);
+        function passwordChecks(value) {
+            const groups = [/[a-z]/, /[A-Z]/, /\p{Nd}/u, /[^\p{L}\p{N}\s]/u];
+            return [
+                ['reqLen', Array.from(value).length >= 8, '密码至少 8 个字符'],
+                ['reqTypes', groups.filter(group => group.test(value)).length >= 3, '大小写字母、数字、特殊字符中至少包含三类'],
+                ['reqSpace', !/\s/.test(value), '密码不能包含空白字符']
+            ];
+        }
 
-        // ===== PASSWORD STRENGTH =====
-        function validatePasswordStrength(password) {
-            const errors = [];
-            if (password.length < 8) errors.push('密码长度至少8位');
-            let types = 0;
-            if (/[a-z]/.test(password)) types++;
-            if (/[A-Z]/.test(password)) types++;
-            if (/\d/.test(password)) types++;
-            if (/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?`~]/.test(password)) types++;
-            if (types < 3) errors.push('密码需包含大写字母、小写字母、数字、特殊字符中至少3种');
-            if (/\s/.test(password)) errors.push('密码不能包含空格');
-            return errors;
+        function validatePasswordStrength(value) {
+            return passwordChecks(value).filter(check => !check[1]).map(check => check[2]);
         }
 
         function onRegPasswordInput() {
-            passwordLength = document.getElementById('regPassword').value.length;
-            const pw = document.getElementById('regPassword').value;
-            const bar = document.getElementById('pwStrengthBar');
-            const text = document.getElementById('pwStrengthText');
-            const reqs = document.getElementById('pwRequirements');
-            const reqLen = document.getElementById('reqLen');
-            const reqTypes = document.getElementById('reqTypes');
-            const reqSpace = document.getElementById('reqSpace');
-
-            if (!pw) { bar.style.width = '0%'; text.textContent = ''; reqs.style.display = 'none'; return; }
-            reqs.style.display = 'block';
-
-            const lenOk = pw.length >= 8;
-            let typesOk = 0;
-            if (/[a-z]/.test(pw)) typesOk++;
-            if (/[A-Z]/.test(pw)) typesOk++;
-            if (/\d/.test(pw)) typesOk++;
-            if (/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?`~]/.test(pw)) typesOk++;
-            const spaceOk = !/\s/.test(pw);
-
-            reqLen.style.color = lenOk ? '#16a34a' : '#ef4444';
-            reqTypes.style.color = typesOk >= 3 ? '#16a34a' : '#ef4444';
-            reqSpace.style.color = spaceOk ? '#16a34a' : '#ef4444';
-
-            const errors = validatePasswordStrength(pw);
-            if (errors.length === 0) {
-                bar.style.width = '100%'; bar.style.background = '#16a34a';
-                text.textContent = '密码强度：强'; text.style.color = '#16a34a';
-            } else if (errors.length <= 1) {
-                bar.style.width = '66%'; bar.style.background = '#f59e0b';
-                text.textContent = '密码强度：中'; text.style.color = '#f59e0b';
-            } else {
-                bar.style.width = '33%'; bar.style.background = '#ef4444';
-                text.textContent = '密码强度：弱'; text.style.color = '#ef4444';
+            const value = field('regPassword').value;
+            passwordLength = value.length;
+            const bar = field('pwStrengthBar');
+            const text = field('pwStrengthText');
+            const checks = passwordChecks(value);
+            field('pwRequirements').style.display = value ? 'block' : 'none';
+            const passed = checks.filter(check => check[1]).length;
+            bar.style.width = value ? Math.round(100 * passed / checks.length) + '%' : '0%';
+            bar.style.background = passed === checks.length ? '#167441' : '#b45309';
+            text.style.color = bar.style.background;
+            text.textContent = !value ? '' : passed === checks.length ? '已满足密码要求' : '已满足 ' + passed + ' 项，共 3 项';
+            for (const [id, pass, hint] of checks) {
+                field(id).style.color = pass ? '#166534' : '#9f302a';
+                field(id).textContent = (pass ? '✓ ' : '○ ') + hint;
             }
-
-            if (!showPassword && passwordLength > 0) {
-                isTyping = isLookingAtEachOther = true;
-                purpleChar.style.height = '440px';
-                purpleEyes.style.left = '55px'; purpleEyes.style.top = '65px';
-                blackEyes.style.left = '32px'; blackEyes.style.top = '12px';
-            }
-            updateAllEyes();
+            updateBodyLean();
         }
 
         function switchTab(tab) {
-            document.getElementById('tabLogin').classList.toggle('active', tab === 'login');
-            document.getElementById('tabRegister').classList.toggle('active', tab === 'register');
-            document.getElementById('loginForm').classList.toggle('active', tab === 'login');
-            document.getElementById('registerForm').classList.toggle('active', tab === 'register');
+            if (submitting) return;
+            for (const name of ['Login', 'Register']) {
+                const active = name.toLowerCase() === tab;
+                const button = field('tab' + name);
+                button.classList.toggle('active', active);
+                button.setAttribute('aria-selected', String(active));
+                button.tabIndex = active ? 0 : -1;
+                field(name.toLowerCase() + 'Form').classList.toggle('active', active);
+            }
             hideAllMessages();
-            isTyping = isLookingAtEachOther = false;
-            showPassword = false; passwordLength = 0;
+            maskPassword('loginPassword', false);
+            maskPassword('regPassword', false);
+            isTyping = isLookingAtEachOther = showPassword = false;
+            passwordLength = 0;
             purpleChar.style.height = '400px';
             purpleEyes.style.left = '45px'; purpleEyes.style.top = '40px';
             blackEyes.style.left = '26px'; blackEyes.style.top = '32px';
             orangeEyes.style.left = '82px'; orangeEyes.style.top = '90px';
             yellowEyes.style.left = '52px'; yellowEyes.style.top = '40px';
-            updateAllEyes();
+            updateBodyLean();
         }
 
-        function hideAllMessages() {
-            ['loginError','loginSuccess','registerError','registerSuccess'].forEach(id => {
-                document.getElementById(id).classList.remove('show');
+        for (const id of ['tabLogin', 'tabRegister']) {
+            field(id).addEventListener('keydown', e => {
+                if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) || submitting) return;
+                e.preventDefault();
+                const login = e.key === 'Home' || (e.key !== 'End' && id === 'tabRegister');
+                switchTab(login ? 'login' : 'register');
+                field(login ? 'tabLogin' : 'tabRegister').focus();
             });
         }
 
-        function showMessage(id, msg, type) {
-            const el = document.getElementById(id);
-            el.textContent = msg;
-            el.classList.add('show');
-            if (type === 'success') { el.classList.add('success-msg'); el.classList.remove('error-msg'); }
-            else { el.classList.add('error-msg'); el.classList.remove('success-msg'); }
-            if (type !== 'success') setTimeout(() => el.classList.remove('show'), 5000);
+        function hideAllMessages() {
+            for (const id of ['loginError','loginSuccess','registerError','registerSuccess']) {
+                field(id).classList.remove('show');
+                field(id).textContent = '';
+            }
         }
-
-        // ===== LOGIN =====
-        async function handleLogin(e) {
-            e.preventDefault();
+        function showMessage(id, message, focusId) {
+            field(id).textContent = message;
+            field(id).classList.add('show');
+            if (focusId) field(focusId).focus();
+        }
+        function setBusy(busy) {
+            submitting = busy;
+            for (const id of ['tabLogin','tabRegister','loginBtn','registerBtn']) field(id).disabled = busy;
+            for (const id of ['loginUsername','loginPassword','regUsername','regPhone','regPassword','regConfirmPassword']) {
+                field(id).readOnly = busy;
+            }
+            field('rememberMe').disabled = busy;
+            field('loginBtn').textContent = busy ? '登录中…' : '登 录';
+            field('registerBtn').textContent = busy ? '注册中…' : '注 册';
+        }
+        function destination(user) {
+            const admin = user.role === 'admin';
+            if (user.must_change_password) return admin ? '/admin' : '/client/#settings';
+            if (!requested) return admin ? '/admin' : '/client';
+            const target = WBApi.safeRedirect(requested);
+            if (!admin && /^\/admin(?:[/?#]|$)/.test(target)) return '/client';
+            return target;
+        }
+        async function sendAuth(route, payload) {
+            const result = await WBApi.post('/api/auth/' + route, payload, { anonymous: true });
+            if (!result?.success || !result.data) throw new Error(result?.detail || '未收到有效响应，请稍后重试');
+            return result.data;
+        }
+        async function handleLogin(event) {
+            event.preventDefault();
+            if (submitting) return;
             hideAllMessages();
-            const username = document.getElementById('loginUsername').value.trim();
-            const password = document.getElementById('loginPassword').value;
-            const remember = document.getElementById('rememberMe').checked;
-            const btn = document.getElementById('loginBtn');
-
+            const username = field('loginUsername').value.trim();
+            const password = field('loginPassword').value;
+            const remember = field('rememberMe').checked;
             if (!username || !password) {
-                showMessage('loginError', '请输入用户名和密码', 'error');
+                showMessage('loginError','请输入用户名和密码',username ? 'loginPassword' : 'loginUsername');
                 return;
             }
-
-            btn.disabled = true;
-            btn.innerHTML = '<i data-lucide="loader" style="width:20px;height:20px;animation:spin 1s linear infinite;"></i> 登录中...';
-            lucide.createIcons();
-
+            setBusy(true);
             try {
-                const res = await fetch('/api/auth/login', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ username, password }),
-                });
-
-                const data = await res.json();
-
-                if (res.ok && data.success) {
-                    const u = data.data;
-                    const userInfo = JSON.stringify({ id: u.user_id, username: u.username, role: u.role });
-                    sessionStorage.setItem('token', u.access_token);
-                    sessionStorage.setItem('refresh_token', u.refresh_token);
-                    sessionStorage.setItem('user', userInfo);
-
-                    if (remember) {
-                        localStorage.setItem('token', u.access_token);
-                        localStorage.setItem('refresh_token', u.refresh_token);
-                        localStorage.setItem('user', userInfo);
-                    }
-
-                    showMessage('loginSuccess',
-                        `登录成功！欢迎，${u.username}（${u.role === 'admin' ? '管理员' : '普通用户'}），正在跳转...`,
-                        'success');
-
-                    // 根据角色决定跳转页面
-                    let redirectUrl = REDIRECT_URL;
-                    if (u.role === 'admin') {
-                        redirectUrl = '/admin';
-                    } else if (redirectUrl === '/admin') {
-                        redirectUrl = '/client';
-                    }
-
-                    // 初始口令未改：除改密接口外后端一律 403，直接送到设置页的改密面板。
-                    // 管理员也一样 —— 默认管理员口令写在源码里，必须先改掉。
-                    if (u.must_change_password) {
-                        sessionStorage.setItem('must_change_password', '1');
-                        redirectUrl = '/client/#settings';
-                        showMessage('loginSuccess',
-                            '检测到您正在使用初始密码，请先修改密码后继续使用',
-                            'success');
-                    } else {
-                        sessionStorage.removeItem('must_change_password');
-                    }
-
-                    setTimeout(() => {
-                        window.location.href = redirectUrl;
-                    }, 1200);
-                } else {
-                    showMessage('loginError', data.detail || '用户名或密码错误，请重试', 'error');
-                }
+                const user = await sendAuth('login', { username, password });
+                WBApi.setSession(user, remember);
+                field('loginPassword').value = '';
+                maskPassword('loginPassword', false);
+                showMessage('loginSuccess', user.must_change_password ? '请先修改初始密码。' : '登录成功，正在进入系统…');
+                window.location.replace(destination(user));
             } catch (err) {
-                showMessage('loginError', '无法连接到服务器，请确认后端已启动', 'error');
+                setBusy(false);
+                showMessage('loginError', err.message || '登录失败，请重试', 'loginPassword');
             }
-
-            btn.disabled = false;
-            btn.innerHTML = '登 录';
         }
 
-        // ===== REGISTER =====
-        async function handleRegister(e) {
-            e.preventDefault();
+        async function handleRegister(event) {
+            event.preventDefault();
+            if (submitting) return;
             hideAllMessages();
-            const username = document.getElementById('regUsername').value.trim();
-            const phone = document.getElementById('regPhone').value.trim();
-            const password = document.getElementById('regPassword').value;
-            const confirmPassword = document.getElementById('regConfirmPassword').value;
-            const btn = document.getElementById('registerBtn');
-
-            if (!username || !password || !confirmPassword) {
-                showMessage('registerError', '请填写必填字段', 'error');
+            const username = field('regUsername').value.trim();
+            const password = field('regPassword').value;
+            const confirm = field('regConfirmPassword').value;
+            const phone = field('regPhone').value.trim();
+            if (!/^[\p{L}\p{N}_]{2,50}$/u.test(username)) {
+                showMessage('registerError','用户名需为 2 至 50 个字符，可使用中文、字母、数字或下划线。','regUsername');
                 return;
             }
-
-            const pwErrors = validatePasswordStrength(password);
-            if (pwErrors.length > 0) {
-                showMessage('registerError', pwErrors.join('；'), 'error');
+            if (Array.from(phone).length > 20) {
+                showMessage('registerError','手机号不能超过 20 个字符。','regPhone');
                 return;
             }
-
-            if (password !== confirmPassword) {
-                showMessage('registerError', '两次输入的密码不一致', 'error');
+            const errors = validatePasswordStrength(password);
+            if (errors.length) {
+                showMessage('registerError',errors.join('，'),'regPassword');
                 return;
             }
-
-            btn.disabled = true;
-            btn.innerHTML = '<i data-lucide="loader" style="width:20px;height:20px;animation:spin 1s linear infinite;"></i> 注册中...';
-            lucide.createIcons();
-
+            if (password !== confirm) {
+                showMessage('registerError','两次输入的密码不一致。','regConfirmPassword');
+                return;
+            }
+            setBusy(true);
             try {
-                const body = { username, password };
-                if (phone) body.phone = phone;
-
-                const res = await fetch('/api/auth/register', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(body),
-                });
-
-                const data = await res.json();
-
-                if (res.ok && data.success) {
-                    showMessage('registerSuccess',
-                        `注册成功！账号：${data.data.username}，即将切换...`,
-                        'success');
-
-                    document.getElementById('regUsername').value = '';
-                    document.getElementById('regPhone').value = '';
-                    document.getElementById('regPassword').value = '';
-                    document.getElementById('regConfirmPassword').value = '';
-                    document.getElementById('pwStrengthBar').style.width = '0%';
-                    document.getElementById('pwStrengthText').textContent = '';
-                    document.getElementById('pwRequirements').style.display = 'none';
-
-                    setTimeout(() => {
-                        switchTab('login');
-                        document.getElementById('loginUsername').value = data.data.username;
-                    }, 1500);
-                } else {
-                    showMessage('registerError', data.detail || '注册失败，请重试', 'error');
-                }
+                const user = await sendAuth('register', { username, password, ...(phone ? { phone } : {}) });
+                for (const id of ['regUsername','regPhone','regPassword','regConfirmPassword','loginPassword']) field(id).value = '';
+                field('rememberMe').checked = false;
+                onRegPasswordInput();
+                setBusy(false);
+                switchTab('login');
+                field('loginUsername').value = user.username || username;
+                showMessage('loginSuccess', '注册成功，请使用刚设置的密码登录。', 'loginPassword');
             } catch (err) {
-                showMessage('registerError', '无法连接到服务器，请确认后端已启动', 'error');
+                setBusy(false);
+                showMessage('registerError', err.message || '注册失败，请重试');
             }
-
-            btn.disabled = false;
-            btn.innerHTML = '注 册';
         }
 
-        lucide.createIcons();
-        updateAllEyes();
-        setInterval(updateAllEyes, 50);
-    
+        switchTab(query.get('tab') === 'register' ? 'register' : 'login');

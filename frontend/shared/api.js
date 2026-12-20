@@ -31,39 +31,98 @@
         return err;
     }
 
+    var generation = 0;
+
+    function tokenIn(store) {
+        return store.getItem('token') || store.getItem('access_token') || store.getItem('auth_token') || '';
+    }
+
+    function authStore() {
+        if (tokenIn(sessionStorage)) return sessionStorage;
+        return tokenIn(localStorage) ? localStorage : sessionStorage;
+    }
+
     function readToken() {
-        try {
-            return sessionStorage.getItem('token') || localStorage.getItem('token') || '';
-        } catch (e) { return ''; }
+        try { return tokenIn(authStore()); } catch (e) { return ''; }
     }
 
     function readRefreshToken() {
-        try {
-            return sessionStorage.getItem('refresh_token') || localStorage.getItem('refresh_token') || '';
-        } catch (e) { return ''; }
+        try { return authStore().getItem('refresh_token') || ''; } catch (e) { return ''; }
     }
 
-    function writeAccessToken(token) {
-        try {
-            if (sessionStorage.getItem('token') !== null) sessionStorage.setItem('token', token);
-            else if (localStorage.getItem('token') !== null) localStorage.setItem('token', token);
-            else sessionStorage.setItem('token', token);
-        } catch (e) {}
+    function getUser() {
+        try { return readToken() ? JSON.parse(authStore().getItem('user')) : null; }
+        catch (e) { return null; }
+    }
+
+    function updateSession(key, value) {
+        var active = authStore(), previous = tokenIn(active);
+        // 旧登录页会同时写两种存储。只同步属于同一次登录的副本。
+        [sessionStorage, localStorage].forEach(function (store) {
+            if (store !== active && (!previous || tokenIn(store) !== previous)) return;
+            store.setItem(key, value);
+        });
+    }
+
+    function writeAccessToken(token, refresh) {
+        if (refresh) updateSession('refresh_token', refresh);
+        var previous = readToken();
+        updateSession('token', token);
+        [sessionStorage, localStorage].forEach(function (store) {
+            ['access_token', 'auth_token'].forEach(function (key) {
+                if (previous && store.getItem(key) === previous) store.setItem(key, token);
+            });
+        });
     }
 
     function clearAuth() {
+        generation++;
+        ['token', 'access_token', 'auth_token', 'refresh_token', 'user', 'must_change_password',
+         'aiGradeWorkflowSession', 'ai_selected_model'].forEach(function (key) {
+            try { sessionStorage.removeItem(key); } catch (e) {}
+            try { localStorage.removeItem(key); } catch (e) {}
+        });
         try {
-            ['token', 'refresh_token', 'user', 'auth_token'].forEach(function (k) {
-                sessionStorage.removeItem(k);
-                localStorage.removeItem(k);
-            });
+            for (var i = sessionStorage.length - 1; i >= 0; i--) {
+                var key = sessionStorage.key(i);
+                if (key && /^wb_(session|store):/.test(key)) sessionStorage.removeItem(key);
+            }
         } catch (e) {}
+        [global.WBStore, global.WBStoreSession].forEach(function (store) {
+            if (store && store.invalidate) store.invalidate();
+        });
+    }
+
+    function setSession(data, remember) {
+        if (!data || !data.access_token) throw ApiError('登录响应中缺少访问令牌');
+        clearAuth();
+        var store = remember ? localStorage : sessionStorage;
+        try {
+            store.setItem('user', JSON.stringify({ id: data.user_id, username: data.username, role: data.role }));
+            if (data.refresh_token) store.setItem('refresh_token', data.refresh_token);
+            if (data.must_change_password) store.setItem('must_change_password', '1');
+            store.setItem('token', data.access_token);
+        } catch (error) {
+            clearAuth();
+            throw ApiError('浏览器无法保存登录信息，请允许本站使用本地存储');
+        }
+    }
+
+    function safeRedirect(value) {
+        var fallback = '/client';
+        if (typeof value !== 'string' || !/^\/(?!\/)/.test(value) || /[\\\x00-\x1F\x7F]/.test(value)) return fallback;
+        try {
+            var target = new URL(value, 'https://local.invalid');
+            if (target.origin !== 'https://local.invalid' ||
+                !/^\/(client|workflow|questionnaire|admin|report)?\/?$/.test(target.pathname)) return fallback;
+            return target.pathname + target.search + target.hash;
+        } catch (error) { return fallback; }
     }
 
     function redirectToLogin() {
         if (location.pathname === CFG.routes?.login || location.pathname === '/login') return;
         var target = (CFG.routes && CFG.routes.login) || '/login';
-        location.href = target + '?redirect=' + encodeURIComponent(location.pathname + location.hash);
+        location.href = target + '?redirect=' + encodeURIComponent(safeRedirect(location.pathname + (location.search || '') + (location.hash || '')));
     }
 
     /* 首登未改密：后端用 403 + 该响应头表示。不能走 401 的「清 token 跳登录」，
@@ -123,8 +182,10 @@
         // 注意超时只覆盖「等到响应头」，流式响应开始后本来就不受它影响。
         var timeout = opts.noTimeout ? 0 : (opts.timeout || (opts.long ? LONG_TIMEOUT : DEFAULT_TIMEOUT));
         var maxRetries = isGet ? (opts.retries === undefined ? MAX_RETRIES : opts.retries) : 0;
-        var dedupe = opts.dedupe === undefined ? isGet : !!opts.dedupe;
-        var dedupeKey = upper + ' ' + url + ' ' + (body ? JSON.stringify(body) : '');
+        var session = generation;
+        var startedWith = opts.anonymous ? '' : self.getToken();
+        var dedupe = !opts.signal && !opts.raw && !opts.headers && (opts.dedupe === undefined ? isGet : !!opts.dedupe);
+        var dedupeKey = session + ' ' + startedWith + ' ' + upper + ' ' + url + ' ' + (body ? JSON.stringify(body) : '');
 
         if (dedupe && this._inflight[dedupeKey]) {
             this.metrics.deduped++;
@@ -132,12 +193,21 @@
         }
 
         var run = (function attempt(attemptNo, authRetried) {
-            return self._send(upper, url, body, timeout, opts).catch(function (err) {
+            if (generation !== session && !opts.anonymous) return Promise.reject(ApiError('登录账号已切换', { code: 'abort' }));
+            var sentWith = self.getToken();
+            return self._send(upper, url, body, timeout, opts).then(function (value) {
+                if (generation !== session && !opts.anonymous) throw ApiError('登录账号已切换', { code: 'abort' });
+                return value;
+            }).catch(function (err) {
+                if (generation !== session && !opts.anonymous) throw ApiError('登录账号已切换', { code: 'abort' });
                 if (err && err.name === 'AbortError') {
                     throw ApiError('请求已取消', { code: 'abort', retryable: false, requestId: err.requestId });
                 }
-                if (err && err.code === 'auth' && !authRetried) {
+                if (err && err.code === 'auth' && !opts.anonymous) {
+                    if (authRetried) { self.onAuthFailure(); throw err; }
+                    if (sentWith && sentWith !== self.getToken()) return attempt(attemptNo, true);
                     return self._refresh().then(function (ok) {
+                        if (session !== generation) throw ApiError('登录账号已切换', { code: 'abort' });
                         if (!ok) { self.onAuthFailure(); throw err; }
                         return attempt(attemptNo, true);
                     });
@@ -163,7 +233,7 @@
         var self = this;
         var requestId = newRequestId();
         var headers = Object.assign({}, opts.headers || {});
-        var token = this.getToken();
+        var token = !opts.anonymous && this.getToken();
         if (token) headers['Authorization'] = 'Bearer ' + token;
         if (body !== undefined && body !== null && !(body instanceof FormData)) {
             headers['Content-Type'] = headers['Content-Type'] || 'application/json';
@@ -173,10 +243,8 @@
         var controller = new AbortController();
         var timedOut = false;
         var timer = null;
-        var timeoutReject = null;
         /* 超时用独立的 deferred 判定，不依赖 fetch 是否响应 abort */
         var timeoutPromise = timeout > 0 ? new Promise(function (_, reject) {
-            timeoutReject = reject;
             timer = setTimeout(function () {
                 timedOut = true;
                 controller.abort();
@@ -211,6 +279,11 @@
                     });
                 }
                 return response.json().catch(function () { return {}; }).then(function (payload) {
+                    if (response.status === 403) {
+                        throw ApiError(payload.detail || '没有操作权限', {
+                            code: 'forbidden', status: 403, requestId: requestId, payload: payload
+                        });
+                    }
                     throw ApiError((payload && payload.detail) || '登录状态已失效', {
                         code: 'auth', status: response.status, retryable: false, requestId: requestId, payload: payload
                     });
@@ -232,7 +305,10 @@
                 }
                 if (!response.ok) {
                     var message = (data && (data.detail || data.message)) || ('请求失败：' + response.status);
-                    if (typeof message !== 'string') message = JSON.stringify(message);
+                    if (Array.isArray(message)) {
+                        message = message.map(function (item) { return item.msg || '参数格式有误'; }).join('，');
+                    }
+                    if (typeof message !== 'string') message = '请求未完成，请检查提交内容';
                     /* 导出闸门：先问一次「仍要导出」，用户确认后带 force 重放一次。
                        只重放一次（forceRetried），避免后端持续 409 时打成循环。 */
                     if (response.status === 409 && isExportBlocked(response)
@@ -285,26 +361,36 @@
     /* 401 后刷新令牌：多个并发 401 只触发一次刷新 */
     ApiClient.prototype._refresh = function () {
         var self = this;
-        if (this._refreshing) return this._refreshing;
+        var session = generation;
+        if (this._refreshing && this._refreshGeneration === session) return this._refreshing;
         var refreshToken = this.getRefreshToken();
         if (!refreshToken) return Promise.resolve(false);
-        this._refreshing = fetch(API_CFG.refreshPath + '?refresh_token_str=' + encodeURIComponent(refreshToken), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' }
+        this._refreshGeneration = session;
+        var controller = new AbortController();
+        var timer = setTimeout(function () { controller.abort(); }, DEFAULT_TIMEOUT);
+        var pending = fetch(API_CFG.refreshPath || '/api/auth/refresh', {
+            method: 'POST', signal: controller.signal,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ refresh_token: refreshToken })
         }).then(function (res) {
-            if (!res.ok) return false;
+            if (res.status === 401 || res.status === 403 || res.status === 422) return false;
+            if (!res.ok) throw ApiError('暂时无法刷新登录，请稍后重试', { code: 'network', status: res.status });
             return res.json().then(function (data) {
                 var token = data && data.data && data.data.access_token;
-                if (!token) return false;
-                writeAccessToken(token);
+                if (!token || generation !== session || self.getRefreshToken() !== refreshToken) return false;
+                writeAccessToken(token, data.data.refresh_token);
                 self.metrics.refreshed++;
                 return true;
             });
-        }).catch(function () { return false; }).then(function (ok) {
-            self._refreshing = null;
-            return ok;
+        }).catch(function (err) {
+            if (err.name === 'ApiError') throw err;
+            throw ApiError('网络异常，登录信息已保留，请重试', { code: 'network' });
+        }).finally(function () {
+            clearTimeout(timer);
+            if (self._refreshing === pending) self._refreshing = null;
         });
-        return this._refreshing;
+        this._refreshing = pending;
+        return pending;
     };
 
     ApiClient.prototype.get = function (url, opts) { return this.request('GET', url, null, opts); };
@@ -325,9 +411,18 @@
     };
     /* 改密后服务端会补发一枚新令牌（旧令牌随 token_version 作废），
        调用方拿到后交给这里落盘，避免刚改完密码就被自己的 401 踢下线。 */
-    ApiClient.prototype.setToken = function (token) {
-        if (token) writeAccessToken(token);
+    ApiClient.prototype.setToken = function (token, refresh) {
+        if (!token) return;
+        writeAccessToken(token, refresh);
+        [sessionStorage, localStorage].forEach(function (store) {
+            if (tokenIn(store) === token) store.removeItem('must_change_password');
+        });
     };
+    ApiClient.prototype.getUser = getUser;
+    ApiClient.prototype.setUser = function (user) { updateSession('user', JSON.stringify(user)); };
+    ApiClient.prototype.setSession = setSession;
+    ApiClient.prototype.clearAuth = clearAuth;
+    ApiClient.prototype.safeRedirect = safeRedirect;
 
     global.WBApiClass = ApiClient;
     global.WBApi = new ApiClient();

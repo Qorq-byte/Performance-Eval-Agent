@@ -20,20 +20,23 @@
 
     Store.prototype._restore = function () {
         try {
+            // 遍历期间删除条目会改变后续索引，先恢复有效值，再统一清理。
+            var stale = [];
             for (var i = 0; i < sessionStorage.length; i++) {
                 var full = sessionStorage.key(i);
-                if (full.indexOf(this._prefix) !== 0) continue;
-                var raw = sessionStorage.getItem(full);
-                if (!raw) continue;
-                var rec = JSON.parse(raw);
+                if (!full || full.indexOf(this._prefix) !== 0) continue;
+                var rec;
+                try { rec = JSON.parse(sessionStorage.getItem(full)); }
+                catch (e) { stale.push(full); continue; }
                 if (rec && rec.expireAt > now()) {
                     this._memory[full.slice(this._prefix.length)] = {
                         value: rec.value, expireAt: rec.expireAt, persisted: true
                     };
                 } else {
-                    sessionStorage.removeItem(full);
+                    stale.push(full);
                 }
             }
+            stale.forEach(function (key) { sessionStorage.removeItem(key); });
         } catch (e) { /* sessionStorage 不可用时静默降级为纯内存 */ }
     };
 
@@ -65,6 +68,7 @@
     };
 
     Store.prototype.invalidate = function (key) {
+        this.abortInflight(key);
         if (key === undefined) {
             this._memory = Object.create(null);
             this._clearPersisted();
@@ -79,7 +83,7 @@
     /* 按前缀批量失效，例如 invalidatePrefix('reports') 命中 reports、reports:page2 */
     Store.prototype.invalidatePrefix = function (prefix) {
         var self = this;
-        Object.keys(this._memory).forEach(function (k) {
+        Object.keys(Object.assign({}, this._memory, this._inflight)).forEach(function (k) {
             if (k === prefix || k.indexOf(prefix + ':') === 0) self.invalidate(k);
         });
     };
@@ -107,12 +111,14 @@
         var p = Promise.resolve()
             .then(loader)
             .then(function (value) {
-                self.set(key, value, ttl);
-                delete self._inflight[key];
+                if (self._inflight[key] === p) {
+                    self.set(key, value, ttl);
+                    delete self._inflight[key];
+                }
                 return value;
             })
             .catch(function (err) {
-                delete self._inflight[key];
+                if (self._inflight[key] === p) delete self._inflight[key];
                 throw err;
             });
         this._inflight[key] = p;

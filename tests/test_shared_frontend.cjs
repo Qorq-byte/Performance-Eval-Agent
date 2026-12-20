@@ -64,6 +64,22 @@ test('store 过期后不再返回旧值，且 sessionStorage 持久化可恢复'
     assert.deepEqual(restored.get('b'), { v: 2 });
 });
 
+test('store 刷新时清理过期和损坏条目，不漏掉相邻的聊天上下文', () => {
+    const { Store, storage } = loadStore();
+    const store = new Store({ persist: true, prefix: 'wb_session:' });
+    store.set('expired', 0, -1);
+    store.set('chat:active:5', 42, 60000);
+    storage.setItem('wb_session:broken', '{');
+    store.set('chat:active:6', 63, 60000);
+    storage.setItem('other-key', 'untouched');
+    const restored = new Store({ persist: true, prefix: 'wb_session:' });
+    assert.equal(restored.get('chat:active:5'), 42);
+    assert.equal(restored.get('chat:active:6'), 63);
+    assert.equal(storage.getItem('wb_session:expired'), null);
+    assert.equal(storage.getItem('wb_session:broken'), null);
+    assert.equal(storage.getItem('other-key'), 'untouched');
+});
+
 function loadApi(fetchImpl, opts = {}) {
     const storage = memoryStorage();
     storage.setItem('token', 'old-token');
@@ -185,12 +201,87 @@ test('403 带强制改密标记但用默认回调 → 落到设置页且不清 t
     assert.equal(location.href.indexOf('/login'), -1, '不能被送去登录页');
 });
 
-test('普通 403（无标记头）仍按认证失败处理', async () => {
-    let authFailed = 0;
-    const { Api } = loadApi(async () => jsonResponse({ detail: '需要管理员权限' }, 403));
+test('普通 403 表示权限不足，保留登录且不触发刷新', async () => {
+    let authFailed = 0, calls = 0;
+    const { Api, storage } = loadApi(async () => {
+        calls++;
+        return jsonResponse({ detail: '需要管理员权限' }, 403);
+    });
     const api = new Api({ onAuthFailure: () => { authFailed++; } });
-    await assert.rejects(api.get('/api/admin/users'), err => err.code === 'auth');
-    assert.equal(authFailed, 1);
+    await assert.rejects(api.get('/api/admin/users'), err => err.code === 'forbidden' && err.status === 403);
+    assert.equal(authFailed, 0);
+    assert.equal(calls, 1);
+    assert.equal(storage.getItem('token'), 'old-token');
+});
+
+test('刷新只发 JSON，两个同时失效的请求共享一次刷新', async () => {
+    let refreshes = 0;
+    const { Api, storage } = loadApi(async (url, init) => {
+        if (url.includes('/refresh')) {
+            refreshes++;
+            assert.equal(url, '/api/auth/refresh');
+            assert.deepEqual(JSON.parse(init.body), {refresh_token: 'refresh-1'});
+            return jsonResponse({data: {access_token: 'renewed', refresh_token: 'next'}});
+        }
+        return jsonResponse({}, init.headers.Authorization === 'Bearer renewed' ? 200 : 401);
+    });
+    const api = new Api();
+    await Promise.all([api.get('/a'), api.get('/b')]);
+    assert.equal(refreshes, 1);
+    assert.equal(storage.getItem('refresh_token'), 'next');
+});
+
+test('切换账号后旧的刷新结果不会复活先前身份，也不能清理新账号', async () => {
+    let respond;
+    const { Api, storage, ctx } = loadApi(async url => url.includes('/refresh')
+        ? new Promise(resolve => { respond = resolve; }) : jsonResponse({}, 401));
+    const api = new Api();
+    const pending = api.get('/reports');
+    await new Promise(resolve => setImmediate(resolve));
+    storage.setItem('aiGradeWorkflowSession', 'private');
+    storage.setItem('wb_session:reports', 'old');
+    ctx.localStorage.setItem('admin_theme', 'dark');
+    api.setSession({user_id: 12, access_token: 'b', refresh_token: 'refresh-b'}, true);
+    respond(jsonResponse({data: {access_token: 'old-late'}}));
+    await assert.rejects(pending, err => err.code === 'abort');
+    assert.equal(api.getToken(), 'b');
+    assert.equal(api.getUser().id, 12);
+    assert.equal(storage.getItem('aiGradeWorkflowSession'), null);
+    assert.equal(storage.getItem('wb_session:reports'), null);
+    api.setSession({user_id: 13, access_token: 'c'}, false);
+    assert.equal(api.getRefreshToken(), '');
+    assert.equal(ctx.localStorage.getItem('token'), null);
+    api.clearAuth();
+    assert.equal(api.getUser(), null);
+    assert.equal(ctx.localStorage.getItem('admin_theme'), 'dark');
+});
+
+test('匿名登录不发送旧凭据、不触发刷新，跳转只允许应用页面', async () => {
+    const { Api, storage } = loadApi(async (url, init) => {
+        assert.equal(url, '/api/auth/login');
+        assert.equal(init.headers.Authorization, undefined);
+        return jsonResponse({detail: '密码错误'}, 401);
+    });
+    const api = new Api();
+    await assert.rejects(api.post('/api/auth/login', {}, {anonymous:true}), e => e.message === '密码错误');
+    assert.equal(storage.getItem('token'), 'old-token');
+    assert.equal(api.safeRedirect('/report?session=2#top'), '/report?session=2#top');
+    for (const url of ['//external', '/\\external', 'https://other/', '/api/status', '/%2f%2fother']) {
+        assert.equal(api.safeRedirect(url), '/client');
+    }
+});
+
+test('缓存清理后迟到的数据不能覆盖新加载结果', async () => {
+    const { Store } = loadStore();
+    const store = new Store();
+    let reply;
+    const pending = store.remember('a', () => new Promise(resolve => { reply = resolve; }));
+    await Promise.resolve();
+    store.invalidate();
+    await store.remember('a', () => 'new');
+    reply('old');
+    await pending;
+    assert.equal(store.get('a'), 'new');
 });
 
 test('相同 URL 的并发 GET 只发一次请求', async () => {    let calls = 0;

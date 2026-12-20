@@ -76,16 +76,19 @@
         /* 工作流状态 → 展示文案 */
         workflowStatus: {
             labels: {
+                created: '正在初始化',
                 running: '执行中',
                 retrying: '重试中',
                 awaiting_approval: '等待人工确认',
-                paused: '等待人工确认',
+                pausing: '本步骤结束后暂停',
+                paused: '已暂停',
+                cancelled: '已停止',
                 completed: '已完成',
                 failed: '失败',
                 not_found: '未找到'
             },
             /* 这些状态仍属于「进行中」，需要继续监听 */
-            active: ['running', 'retrying', 'awaiting_approval', 'paused']
+            active: ['created', 'running', 'retrying', 'pausing']
         },
 
         /* 报告等级阈值（统一评分口径） */

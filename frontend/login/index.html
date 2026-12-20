@@ -1,33 +1,11 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
+    <link rel="icon" href="/static/shared/mark.svg" type="image/svg+xml">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Performance Eval Agent - 登录/注册</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://unpkg.com/lucide@1.72.0"></script>
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    colors: {
-                        background: '#ffffff',
-                        foreground: '#171717',
-                        primary: '#6C3FF5',
-                        'primary-foreground': '#ffffff',
-                        muted: '#f5f5f5',
-                        'muted-foreground': '#737373',
-                        accent: '#f5f5f5',
-                        'accent-foreground': '#171717',
-                        border: '#e5e5e5',
-                        ring: '#6C3FF5',
-                        destructive: '#ef4444',
-                        'destructive-foreground': '#ffffff',
-                    }
-                }
-            }
-        }
-    </script>
+<meta name="referrer" content="same-origin">
     <style>
         :root {
             --bg: #ffffff;
@@ -37,14 +15,50 @@
 
         * { margin: 0; padding: 0; box-sizing: border-box; }
 
+        body { font: 16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif; color:var(--fg); }
+        button,input { font:inherit; }
+        button:focus-visible, a:focus-visible, input:focus-visible { outline:3px solid var(--primary); outline-offset:3px; }
+        button:disabled { cursor:wait; }
+        .login-brand, .login-links { position:relative; z-index:20; display:flex; align-items:center; gap:8px; }
+        .login-brand { font-weight:600; font-size:1.12rem; }
+        .login-links { gap:24px; flex-wrap:wrap; font-size:.9rem; }
+        .login-links a { color:#fff; text-decoration:none; }
+        .login-links a:hover { text-decoration:underline; }
+        .login-links a:focus-visible { outline-color:white; }
+        .char-eyes { position:absolute; display:flex; gap:32px; }
+        #blackEyes,#yellowEyes { gap:24px; }
+        .password-wrapper .input-field { padding-right:74px; }
+        .password-toggle { font-size:.86rem; min-width:46px; min-height:42px; font-weight:600; }
+        .right-panel, .form-container, .left-panel { min-width:0; }
+        .intro,.tabs { text-align:center; margin-bottom:clamp(20px,4vh,38px); }
+        .tabs { display:flex; justify-content:center; gap:24px; }
+        .mobile-logo { color:inherit; text-decoration:none; }
         .page-container {
             display: grid;
             min-height: 100vh;
         }
 
         @media (min-width: 1024px) {
-            .page-container {
-                grid-template-columns: 1fr 1fr;
+            body { font: 16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif; color:var(--fg); }
+        button,input { font:inherit; }
+        button:focus-visible, a:focus-visible, input:focus-visible { outline:3px solid var(--primary); outline-offset:3px; }
+        button:disabled { cursor:wait; }
+        .login-brand, .login-links { position:relative; z-index:20; display:flex; align-items:center; gap:8px; }
+        .login-brand { font-weight:600; font-size:1.12rem; }
+        .login-links { gap:24px; flex-wrap:wrap; font-size:.9rem; }
+        .login-links a { color:#fff; text-decoration:none; }
+        .login-links a:hover { text-decoration:underline; }
+        .login-links a:focus-visible { outline-color:white; }
+        .char-eyes { position:absolute; display:flex; gap:32px; }
+        #blackEyes,#yellowEyes { gap:24px; }
+        .password-wrapper .input-field { padding-right:74px; }
+        .password-toggle { font-size:.86rem; min-width:46px; min-height:42px; font-weight:600; }
+        .right-panel, .form-container, .left-panel { min-width:0; }
+        .intro,.tabs { text-align:center; margin-bottom:clamp(20px,4vh,38px); }
+        .tabs { display:flex; justify-content:center; gap:24px; }
+        .mobile-logo { color:inherit; text-decoration:none; }
+        .page-container {
+                grid-template-columns: repeat(2,minmax(0,1fr));
             }
         }
 
@@ -105,7 +119,8 @@
 
         .characters-wrapper {
             position: relative;
-            width: 550px;
+            width: 450px;
+            flex-shrink:0;
             height: 400px;
         }
 
@@ -238,7 +253,7 @@
             border: none;
             font-size: 24px;
             font-weight: 700;
-            color: #a3a3a3;
+            color: #666;
             cursor: pointer;
             padding: 0 8px 8px 8px;
             border-bottom: 2px solid transparent;
@@ -253,7 +268,7 @@
         .error-msg {
             padding: 12px;
             font-size: 14px;
-            color: #ef4444;
+            color: #a31d25;
             background: rgba(239,68,68,0.1);
             border: 1px solid rgba(239,68,68,0.3);
             border-radius: 8px;
@@ -265,7 +280,7 @@
         .success-msg {
             padding: 12px;
             font-size: 14px;
-            color: #16a34a;
+            color: #166534;
             background: rgba(22,163,74,0.1);
             border: 1px solid rgba(22,163,74,0.3);
             border-radius: 8px;
@@ -282,11 +297,13 @@
             background: none;
             border: none;
             cursor: pointer;
-            color: #a3a3a3;
+            color: #666;
             padding: 4px;
         }
 
+        .password-toggle { color: #5830c3; }
         .password-toggle:hover { color: #171717; }
+        .success-msg.show,.error-msg.show { margin:0 0 16px; overflow-wrap:anywhere; }
 
         .password-wrapper { position: relative; }
 
@@ -310,6 +327,22 @@
         @media (min-width: 1024px) {
             .mobile-logo { display: none; }
         }
+        @media (min-width:1024px) and (max-width:1180px) {
+            .characters-wrapper { transform:scale(.88); }
+            .left-panel { padding:32px; }
+        }
+        @media (max-width:1023px) {
+            .right-panel { padding:clamp(20px,5vw,36px); }
+            .mobile-logo { font-size:1rem; margin-bottom:28px; }
+            .input-field { font-size:16px; }
+        }
+        @media (max-height:700px) {
+            .right-panel { padding-top:20px; padding-bottom:20px; }
+            .intro,.tabs,.mobile-logo { margin-bottom:18px; }
+            .characters-wrapper { transform:scale(.78); }
+            .left-panel { padding:24px; }
+        }
+        @media (prefers-reduced-motion:reduce) { * { transition:none!important; animation:none!important; } }
     </style>
 </head>
 <body>
@@ -321,37 +354,37 @@
             <div class="blur-circle-1"></div>
             <div class="blur-circle-2"></div>
 
-            <div class="relative z-20">
-                <div class="flex items-center gap-2 text-lg font-semibold">
+            <div>
+                <div class="login-brand">
                     <div style="width:32px;height:32px;border-radius:8px;background:rgba(255,255,255,0.1);display:flex;align-items:center;justify-content:center;">
-                        <i data-lucide="sparkles" style="width:16px;height:16px;"></i>
+                        <span aria-hidden="true">✦</span>
                     </div>
                     <span>Performance Eval Agent</span>
                 </div>
             </div>
 
-            <div class="characters-area">
+            <div class="characters-area" aria-hidden="true">
                 <div class="characters-wrapper">
                     <div class="char-purple" id="purpleChar" style="height:400px;">
-                        <div class="absolute flex gap-8" id="purpleEyes" style="left:45px;top:40px;">
+                        <div class="char-eyes" id="purpleEyes" style="left:45px;top:40px;">
                             <div class="eye-white" style="width:18px;height:18px;"><div class="pupil" style="width:7px;height:7px;"></div></div>
                             <div class="eye-white" style="width:18px;height:18px;"><div class="pupil" style="width:7px;height:7px;"></div></div>
                         </div>
                     </div>
                     <div class="char-black" id="blackChar">
-                        <div class="absolute flex gap-6" id="blackEyes" style="left:26px;top:32px;">
+                        <div class="char-eyes" id="blackEyes" style="left:26px;top:32px;">
                             <div class="eye-white" style="width:16px;height:16px;"><div class="pupil" style="width:6px;height:6px;"></div></div>
                             <div class="eye-white" style="width:16px;height:16px;"><div class="pupil" style="width:6px;height:6px;"></div></div>
                         </div>
                     </div>
                     <div class="char-orange" id="orangeChar">
-                        <div class="absolute flex gap-8" id="orangeEyes" style="left:82px;top:90px;">
+                        <div class="char-eyes" id="orangeEyes" style="left:82px;top:90px;">
                             <div class="pupil" style="width:12px;height:12px;"></div>
                             <div class="pupil" style="width:12px;height:12px;"></div>
                         </div>
                     </div>
                     <div class="char-yellow" id="yellowChar">
-                        <div class="absolute flex gap-6" id="yellowEyes" style="left:52px;top:40px;">
+                        <div class="char-eyes" id="yellowEyes" style="left:52px;top:40px;">
                             <div class="pupil" style="width:12px;height:12px;"></div>
                             <div class="pupil" style="width:12px;height:12px;"></div>
                         </div>
@@ -360,60 +393,58 @@
                 </div>
             </div>
 
-            <div class="relative z-20 flex items-center gap-8 text-sm" style="color:rgba(255,255,255,0.6);">
-                <a href="/" style="color:rgba(255,255,255,0.6);text-decoration:none;" onmouseover="this.style.color='white'" onmouseout="this.style.color='rgba(255,255,255,0.6)'">返回首页</a>
-                <a href="#" style="color:rgba(255,255,255,0.6);text-decoration:none;" onmouseover="this.style.color='white'" onmouseout="this.style.color='rgba(255,255,255,0.6)'">隐私政策</a>
-                <a href="#" style="color:rgba(255,255,255,0.6);text-decoration:none;" onmouseover="this.style.color='white'" onmouseout="this.style.color='rgba(255,255,255,0.6)'">服务条款</a>
-            </div>
+            <nav class="login-links" aria-label="平台导航">
+                <a href="/">返回首页</a>
+                <a href="/#workflow">评价流程</a>
+                <a href="/#help">使用帮助</a>
+            </nav>
         </div>
 
         <!-- ====== RIGHT PANEL ====== -->
-        <div class="right-panel">
+        <main class="right-panel">
             <div class="form-container">
-                <div class="mobile-logo">
+                <a class="mobile-logo" href="/" aria-label="返回 Performance Eval Agent 首页">
                     <div style="width:32px;height:32px;border-radius:8px;background:rgba(108,63,245,0.1);display:flex;align-items:center;justify-content:center;">
-                        <i data-lucide="sparkles" style="width:16px;height:16px;color:#6C3FF5;"></i>
+                        <span aria-hidden="true" style="color:var(--primary)">✦</span>
                     </div>
                     <span>Performance Eval Agent</span>
-                </div>
+                </a>
 
-                <div style="display:flex;justify-content:center;gap:24px;margin-bottom:40px;">
-                    <button class="tab-btn active" id="tabLogin" onclick="switchTab('login')">登录</button>
-                    <button class="tab-btn" id="tabRegister" onclick="switchTab('register')">注册</button>
+                <div class="tabs" role="tablist" aria-label="账号操作">
+                    <button class="tab-btn active" id="tabLogin" type="button" role="tab" aria-selected="true" aria-controls="loginForm" tabindex="0" onclick="switchTab('login')">登录</button>
+                    <button class="tab-btn" id="tabRegister" type="button" role="tab" aria-selected="false" aria-controls="registerForm" tabindex="-1" onclick="switchTab('register')">注册</button>
                 </div>
 
                 <!-- ===== LOGIN FORM ===== -->
-                <div class="form-switch active" id="loginForm">
-                    <div style="text-align:center;margin-bottom:40px;">
+                <div class="form-switch active" id="loginForm" role="tabpanel" aria-labelledby="tabLogin">
+                    <div class="intro">
                         <h1 style="font-size:30px;font-weight:700;margin-bottom:8px;color:#171717;">欢迎回来</h1>
                         <p style="font-size:14px;color:#737373;">请输入您的账号信息</p>
                     </div>
 
-                    <div class="success-msg" id="loginSuccess"></div>
-                    <div class="error-msg" id="loginError"></div>
+                    <div class="success-msg" id="loginSuccess" role="status"></div>
+                    <div class="error-msg" id="loginError" role="alert"></div>
 
-                    <form onsubmit="handleLogin(event)" style="display:flex;flex-direction:column;gap:20px;">
+                    <form method="post" onsubmit="handleLogin(event)" style="display:flex;flex-direction:column;gap:20px;">
                         <div>
-                            <label style="display:block;font-size:14px;font-weight:500;margin-bottom:8px;color:#171717;">用户名</label>
+                            <label for="loginUsername" style="display:block;font-size:14px;font-weight:500;margin-bottom:8px;color:#171717;">用户名</label>
                             <input type="text" id="loginUsername" class="input-field" placeholder="请输入用户名" autocomplete="username" required
                                 onfocus="onFieldFocus()" onblur="onFieldBlur()" oninput="onFieldInput()">
                         </div>
 
                         <div>
-                            <label style="display:block;font-size:14px;font-weight:500;margin-bottom:8px;color:#171717;">密码</label>
+                            <label for="loginPassword" style="display:block;font-size:14px;font-weight:500;margin-bottom:8px;color:#171717;">密码</label>
                             <div class="password-wrapper">
-                                <input type="password" id="loginPassword" class="input-field" placeholder="••••••••" required
+                                <input type="password" id="loginPassword" autocomplete="current-password" class="input-field" placeholder="••••••••" required
                                     oninput="onPasswordInput()">
-                                <button type="button" class="password-toggle" onclick="togglePassword('loginPassword', this)">
-                                    <i data-lucide="eye" style="width:20px;height:20px;"></i>
-                                </button>
+                                <button type="button" class="password-toggle" id="loginPasswordToggle" aria-controls="loginPassword" aria-label="显示密码" aria-pressed="false" onclick="togglePassword('loginPassword', this)">显示</button>
                             </div>
                         </div>
 
                         <div style="display:flex;align-items:center;justify-content:space-between;">
                             <label style="display:flex;align-items:center;gap:8px;font-size:14px;color:#737373;cursor:pointer;">
                                 <input type="checkbox" id="rememberMe" style="width:16px;height:16px;accent-color:#6C3FF5;">
-                                记住30天
+                                在此设备上记住登录状态
                             </label>
                         </div>
 
@@ -427,49 +458,47 @@
                 </div>
 
                 <!-- ===== REGISTER FORM ===== -->
-                <div class="form-switch" id="registerForm">
-                    <div style="text-align:center;margin-bottom:40px;">
+                <div class="form-switch" id="registerForm" role="tabpanel" aria-labelledby="tabRegister">
+                    <div class="intro">
                         <h1 style="font-size:30px;font-weight:700;margin-bottom:8px;color:#171717;">创建账号</h1>
                         <p style="font-size:14px;color:#737373;">填写信息注册新账号</p>
                     </div>
 
-                    <div class="success-msg" id="registerSuccess"></div>
-                    <div class="error-msg" id="registerError"></div>
+                    <div class="success-msg" id="registerSuccess" role="status"></div>
+                    <div class="error-msg" id="registerError" role="alert"></div>
 
-                    <form onsubmit="handleRegister(event)" style="display:flex;flex-direction:column;gap:20px;">
+                    <form method="post" onsubmit="handleRegister(event)" style="display:flex;flex-direction:column;gap:20px;">
                         <div>
-                            <label style="display:block;font-size:14px;font-weight:500;margin-bottom:8px;color:#171717;">用户名 <span style="color:#a3a3a3;">*</span></label>
-                            <input type="text" id="regUsername" class="input-field" placeholder="请输入用户名" autocomplete="off" required
+                            <label for="regUsername" style="display:block;font-size:14px;font-weight:500;margin-bottom:8px;color:#171717;">用户名 <span style="color:#676767;">*</span></label>
+                            <input type="text" id="regUsername" class="input-field" placeholder="2 至 50 个字符" autocomplete="username" required
                                 onfocus="onFieldFocus()" onblur="onFieldBlur()" oninput="onFieldInput()">
                         </div>
 
                         <div>
-                            <label style="display:block;font-size:14px;font-weight:500;margin-bottom:8px;color:#171717;">手机号 <span style="color:#a3a3a3;">(选填)</span></label>
-                            <input type="tel" id="regPhone" class="input-field" placeholder="请输入手机号（选填）" autocomplete="off"
+                            <label for="regPhone" style="display:block;font-size:14px;font-weight:500;margin-bottom:8px;color:#171717;">手机号 <span style="color:#676767;">(选填)</span></label>
+                            <input type="tel" id="regPhone" class="input-field" placeholder="请输入手机号（选填）" autocomplete="tel" maxlength="20"
                                 onfocus="onFieldFocus()" onblur="onFieldBlur()" oninput="onFieldInput()">
                         </div>
 
                         <div>
-                            <label style="display:block;font-size:14px;font-weight:500;margin-bottom:8px;color:#171717;">密码 <span style="color:#a3a3a3;">*</span></label>
+                            <label for="regPassword" style="display:block;font-size:14px;font-weight:500;margin-bottom:8px;color:#171717;">密码 <span style="color:#676767;">*</span></label>
                             <div class="password-wrapper">
-                                <input type="password" id="regPassword" class="input-field" placeholder="••••••••" required
+                                <input type="password" id="regPassword" autocomplete="new-password" aria-describedby="pwStrengthText pwRequirements" class="input-field" placeholder="••••••••" required
                                     oninput="onRegPasswordInput()">
-                                <button type="button" class="password-toggle" onclick="togglePassword('regPassword', this)">
-                                    <i data-lucide="eye" style="width:20px;height:20px;"></i>
-                                </button>
+                                <button type="button" class="password-toggle" id="regPasswordToggle" aria-controls="regPassword" aria-label="显示密码" aria-pressed="false" onclick="togglePassword('regPassword', this)">显示</button>
                             </div>
-                            <div id="pwStrengthBar" class="pw-strength-bar" style="background:#e5e5e5;width:100%;"></div>
-                            <div id="pwStrengthText" style="font-size:12px;color:#a3a3a3;margin-top:4px;"></div>
-                            <ul id="pwRequirements" style="font-size:12px;color:#a3a3a3;margin-top:4px;padding-left:16px;display:none;">
-                                <li id="reqLen" style="color:#a3a3a3;">至少8个字符</li>
-                                <li id="reqTypes" style="color:#a3a3a3;">包含大写字母、小写字母、数字、特殊字符中至少3种</li>
-                                <li id="reqSpace" style="color:#a3a3a3;">不能包含空格</li>
+                            <div id="pwStrengthBar" class="pw-strength-bar" style="background:#e5e5e5;width:0;"></div>
+                            <div id="pwStrengthText" role="status" style="font-size:12px;color:#676767;margin-top:4px;"></div>
+                            <ul id="pwRequirements" style="font-size:12px;color:#676767;margin-top:4px;padding-left:16px;display:none;">
+                                <li id="reqLen" style="color:#676767;">至少8个字符</li>
+                                <li id="reqTypes" style="color:#676767;">包含大写字母、小写字母、数字、特殊字符中至少3种</li>
+                                <li id="reqSpace" style="color:#676767;">不能包含空白字符</li>
                             </ul>
                         </div>
 
                         <div>
-                            <label style="display:block;font-size:14px;font-weight:500;margin-bottom:8px;color:#171717;">确认密码 <span style="color:#a3a3a3;">*</span></label>
-                            <input type="password" id="regConfirmPassword" class="input-field" placeholder="再次输入密码" required>
+                            <label for="regConfirmPassword" style="display:block;font-size:14px;font-weight:500;margin-bottom:8px;color:#171717;">确认密码 <span style="color:#676767;">*</span></label>
+                            <input type="password" id="regConfirmPassword" autocomplete="new-password" class="input-field" placeholder="再次输入密码" required>
                         </div>
 
                         <button type="submit" class="btn-primary" id="registerBtn">注 册</button>
@@ -481,12 +510,11 @@
                     </div>
                 </div>
             </div>
-        </div>
+        </main>
     </div>
 
+    <script src="/static/shared/config.js" defer></script>
+    <script src="/static/shared/api.js" defer></script>
     <script src="/static/login/app.js" defer></script>
-    <style>
-        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-    </style>
 </body>
 </html>

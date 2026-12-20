@@ -3,8 +3,9 @@
 严格按客户端需求实现分值分配的自动化校验
 """
 import math
-from typing import Dict, List, Optional, Any
+from typing import List, Optional
 from loguru import logger
+from backend.services.evidence_anchor import ANCHOR_KINDS, PROJECT_ID
 from backend.agents.states.performance_state import (
     IndicatorInfo,
     IndicatorSystem,
@@ -20,7 +21,7 @@ class ScoreValidator:
     一维度：所有一级/二级/三级指标分值总和=100分
     二维度：一级=其二级之和=其三级之和
     三维度：二级=其三级之和
-    四维度：产出+效益指标分值总和<60分时预警
+    四维度：产出+效益指标分值总和达到 60 分时预警
     """
 
     # 产出和效益类指标的关键词匹配
@@ -46,19 +47,31 @@ class ScoreValidator:
             ScoreValidationResult: 校验结果
         """
         self._reset()
-        level1 = indicator_system.get("level1_indicators", [])
-
-        if not level1:
+        issue = indicator_tree_error(indicator_system)
+        if issue:
             return {
                 "overall_passed": False,
                 "validations": [{
                     "dimension": 0,
                     "passed": False,
-                    "message": "指标体系为空，无法校验",
+                    "message": issue,
                     "details": None
                 }],
-                "warnings": ["指标体系为空"]
+                "warnings": [issue]
             }
+        level1 = indicator_system["level1_indicators"]
+        # 历史树未必写入 level，按真实嵌套关系检查。有冲突的显式层级不能静默覆盖。
+        for depth in (1, 2, 3):
+            for node in self._collect_all_level(level1, depth):
+                if node.get("level", depth) != depth or isinstance(node.get("level"), bool):
+                    self._add_validation(0, False, f"「{node['name']}」层级与实际位置不符")
+                children = node.get("children") or []
+                if (depth < 3) != bool(children):
+                    self._add_validation(0, False, f"「{node['name']}」层级不完整或超过三级")
+                if any(child.get("parent_id") not in (None, "", node["id"]) for child in children):
+                    self._add_validation(0, False, f"「{node['name']}」的下级指标指向了其他父级")
+                if not indicator_full_score(node):
+                    self._add_validation(0, False, f"「{node['name']}」满分缺失或无效")
 
         # 一维度：总分=100
         self._validate_dimension_1(level1)
@@ -124,7 +137,7 @@ class ScoreValidator:
 
         for l1 in level1:
             name = l1.get("name", "未命名")
-            l1_score = score_number(l1.get("score")) or 0
+            l1_score = indicator_full_score(l1) or 0
             children = l1.get("children", []) or []
             l2_sum = self._sum_scores(children)
             l3_sum = self._sum_scores(self._collect_all_level([l1], 3))
@@ -134,7 +147,7 @@ class ScoreValidator:
                 details_parts.append(
                     f"「{name}」一级={l1_score} ≠ 二级和={l2_sum}"
                 )
-            if l3_sum > 0 and not self._approx_equal(l1_score, l3_sum):
+            if not self._approx_equal(l1_score, l3_sum):
                 passed = False
                 details_parts.append(
                     f"「{name}」一级={l1_score} ≠ 三级和={l3_sum}"
@@ -158,11 +171,11 @@ class ScoreValidator:
         all_l2 = self._collect_all_level(level1, 2)
         for l2 in all_l2:
             name = l2.get("name", "未命名")
-            l2_score = score_number(l2.get("score")) or 0
+            l2_score = indicator_full_score(l2) or 0
             children = l2.get("children", []) or []
             l3_sum = self._sum_scores(children)
 
-            if l3_sum > 0 and not self._approx_equal(l2_score, l3_sum):
+            if not self._approx_equal(l2_score, l3_sum):
                 passed = False
                 details_parts.append(
                     f"「{name}」二级={l2_score} ≠ 三级和={l3_sum}"
@@ -179,61 +192,23 @@ class ScoreValidator:
 
     # ─── 四维度 ──────────────────────────────────────
     def _validate_dimension_4(self, level1: List[IndicatorInfo]):
-        """四维度：产出+效益指标分值<60时预警"""
-        all_l1 = level1
-        all_l2 = self._collect_all_level(level1, 2)
-        all_l3 = self._collect_all_level(level1, 3)
-
-        output_benefit_l1 = sum(
-            s for ind in all_l1
-            if self._is_output_or_benefit(ind.get("name", ""))
-            for s in [ind.get("score", 0) or 0]
-        )
-        output_benefit_l2 = sum(
-            s for ind in all_l2
-            if self._is_output_or_benefit(ind.get("name", ""))
-            for s in [ind.get("score", 0) or 0]
-        )
-        output_benefit_l3 = sum(
-            s for ind in all_l3
-            if self._is_output_or_benefit(ind.get("name", ""))
-            for s in [ind.get("score", 0) or 0]
-        )
-
+        """四维度的建议值只作策略提示，不影响分值合计。"""
         warnings_generated = []
-        if output_benefit_l1 >= 60:
-            warnings_generated.append(
-                f"一级指标中产出+效益分值={output_benefit_l1}≥60，建议<60分"
-            )
-        if output_benefit_l2 >= 60:
-            warnings_generated.append(
-                f"二级指标中产出+效益分值={output_benefit_l2}≥60，建议<60分"
-            )
-        if output_benefit_l3 >= 60:
-            warnings_generated.append(
-                f"三级指标中产出+效益分值={output_benefit_l3}≥60，建议<60分"
-            )
-
+        details = []
+        for level, name in enumerate(("一级", "二级", "三级"), 1):
+            nodes = self._collect_all_level(level1, level)
+            total = self._sum_scores([item for item in nodes if self._is_output_or_benefit(item["name"])])
+            details.append(f"{name}产出+效益={total}")
+            if total >= 60:
+                warnings_generated.append(f"{name}指标中产出+效益分值={total}≥60，建议<60分")
         self.warnings.extend(warnings_generated)
-
-        details = (
-            f"一级产出+效益={output_benefit_l1}, "
-            f"二级产出+效益={output_benefit_l2}, "
-            f"三级产出+效益={output_benefit_l3}"
-        )
-        passed = len(warnings_generated) == 0
-
-        self._add_validation(
-            4, passed,
-            "产出+效益指标分值<60分预警",
-            details
-        )
+        self._add_validation(4, not warnings_generated, "产出+效益指标分值建议低于60分", ", ".join(details))
 
     # ─── 工具方法 ────────────────────────────────────
     def _sum_scores(self, indicators: List[IndicatorInfo]) -> float:
         """计算指标列表的分值总和"""
         return round(
-            sum(score_number(ind.get("score")) or 0 for ind in indicators), 2
+            sum(indicator_full_score(ind) or 0 for ind in indicators), 2
         )
 
     def _collect_all_level(
@@ -241,13 +216,10 @@ class ScoreValidator:
         indicators: List[IndicatorInfo],
         target_level: int
     ) -> List[IndicatorInfo]:
-        """收集指定层级的所有指标（递归）"""
-        result = []
-        for ind in indicators:
-            if ind.get("level") == target_level:
-                result.append(ind)
-            children = ind.get("children", []) or []
-            result.extend(self._collect_all_level(children, target_level))
+        """按真实深度收集，兼容省略 level 的旧记录。"""
+        result = indicators
+        for _ in range(1, target_level):
+            result = [child for node in result for child in node.get("children") or []]
         return result
 
     def _is_output_or_benefit(self, name: str) -> bool:
@@ -290,16 +262,40 @@ def score_number(value):
         return None
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return number if math.isfinite(number) and 0 <= number <= 100 else None
 
 
+def indicator_full_score(indicator):
+    return score_number(indicator.get("score", indicator.get("max_score")))
+
+
 def actual_indicator_score(indicator, scores, indicator_id=None):
-    full = score_number(indicator.get("score", indicator.get("max_score")))
-    entry = scores.get(indicator_id or indicator.get("id"), {})
-    actual = score_number(entry.get("actual_score", indicator.get("actual_score")))
-    return actual if full is not None and actual is not None and actual <= full else None
+    """只认当前指标的评分台账。旧台账可能没有来源字段，树内得分保留给人工复核。"""
+    key = indicator_id or indicator.get("id")
+    entry = scores.get(key) if isinstance(scores, dict) and isinstance(key, str) else None
+    if not isinstance(entry, dict) or entry.get("indicator_id", key) != key:
+        return None
+    full = indicator_full_score(indicator)
+    actual = score_number(entry.get("actual_score"))
+    if not full or actual is None or actual > full or score_number(entry.get("full_score", full)) != full:
+        return None
+    source = entry.get("source")
+    if source not in (None, "", "manual", "legacy", "project_evidence"):
+        return None
+    anchor = entry.get("evidence_anchor")
+    if anchor is not None or source == "project_evidence":
+        if not isinstance(anchor, dict) or anchor.get("ok") is not True or anchor.get("kind") not in ANCHOR_KINDS:
+            return None
+        matched = anchor.get("matched")
+        if (not isinstance(matched, (list, tuple)) or not matched
+                or not all(isinstance(x, str) and x.strip() for x in matched)):
+            return None
+        if anchor["kind"] in {"evidence_id", "material_id", "evidence_locator"}:
+            if not all(PROJECT_ID.fullmatch(x) for x in matched):
+                return None
+    return actual
 
 
 def indicator_tree_error(system):
@@ -320,6 +316,8 @@ def indicator_tree_error(system):
             ids.add(identifier)
             if node.get("score") is not None and score_number(node["score"]) is None:
                 return "指标分值超出 0–100 或格式错误"
+            if node.get("children") is not None and not isinstance(node["children"], list):
+                return "下级指标必须是列表"
             if node.get("children"):
                 error = check(node["children"])
                 if error:

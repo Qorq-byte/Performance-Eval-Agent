@@ -1,185 +1,77 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
+    <link rel="icon" href="/static/shared/mark.svg" type="image/svg+xml">
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>调查问卷生成 — Performance Eval Agent</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://unpkg.com/lucide@1.72.0"></script>
-    <style>
-/* 去掉 Tailwind CDN 后补回它 preflight 里影响观感的部分 */
-h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}
-ul,ol{list-style:none}
-button,input,select,textarea{font:inherit;color:inherit}
-img,svg{display:block;vertical-align:middle}
-table{border-collapse:collapse}
-
-        :root {
-            --bg: #0f172a;
-            --card: #1e293b;
-            --border: #334155;
-            --text: #e2e8f0;
-            --accent: #6FFF00;
-            --muted: #94a3b8;
-        }
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        body {
-            background: var(--bg);
-            color: var(--text);
-            font-family: 'Segoe UI', system-ui, sans-serif;
-            min-height: 100vh;
-        }
-        .container { max-width: 900px; margin: 0 auto; padding: 24px; }
-        .card {
-            background: var(--card);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            padding: 20px;
-            margin-bottom: 16px;
-        }
-        .btn {
-            padding: 10px 20px;
-            border-radius: 8px;
-            cursor: pointer;
-            font-size: 0.875rem;
-            font-weight: 600;
-            transition: all 0.2s;
-            border: 1px solid var(--border);
-            background: var(--card);
-            color: var(--text);
-        }
-        .btn:hover { background: #334155; }
-        .btn-accent { background: var(--accent); color: #000; border-color: var(--accent); }
-        .btn-accent:hover { background: #5ee600; }
-        .btn-sm { padding: 4px 12px; font-size: 0.75rem; }
-        input, select {
-            padding: 8px 12px;
-            background: #0f172a;
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            color: var(--text);
-            font-size: 0.9rem;
-        }
-        input:focus, select:focus { outline: none; border-color: var(--accent); }
-        .question-item {
-            background: #0f172a;
-            border: 1px solid var(--border);
-            border-radius: 10px;
-            padding: 16px;
-            margin-bottom: 12px;
-            transition: all 0.2s;
-        }
-        .question-item:hover { border-color: #475569; }
-        .likert-option {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            width: 36px;
-            height: 36px;
-            border-radius: 50%;
-            border: 2px solid var(--border);
-            cursor: pointer;
-            font-size: 0.8rem;
-            font-weight: 600;
-            transition: all 0.15s;
-            margin: 2px;
-        }
-        .likert-option:hover { border-color: var(--accent); }
-        .likert-option.selected { background: var(--accent); color: #000; border-color: var(--accent); }
-        .likert-scale {
-            display: flex;
-            gap: 4px;
-            align-items: center;
-            flex-wrap: wrap;
-            margin-top: 8px;
-        }
-        .likert-label {
-            font-size: 0.7rem;
-            color: var(--muted);
-            width: 36px;
-            text-align: center;
-        }
-        .toast {
-            position: fixed;
-            top: 20px;
-            right: 20px;
-            padding: 12px 24px;
-            border-radius: 8px;
-            z-index: 300;
-            animation: slideIn 0.3s ease;
-        }
-        @keyframes slideIn { from { transform: translateX(100%); opacity: 0; } }
-        .toast-success { background: #22c55e; color: #fff; }
-        .toast-error { background: #ef4444; color: #fff; }
-        .stats-card {
-            display: flex;
-            gap: 16px;
-            flex-wrap: wrap;
-        }
-        .stat {
-            background: var(--card);
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            padding: 12px 20px;
-            text-align: center;
-            min-width: 100px;
-        }
-        .stat .num { font-size: 1.5rem; font-weight: 700; }
-        .stat .lbl { font-size: 0.75rem; color: var(--muted); }
-        .tag {
-            display: inline-block;
-            padding: 2px 10px;
-            border-radius: 20px;
-            font-size: 0.7rem;
-            font-weight: 600;
-        }
-        .tag-likert { background: rgba(59,130,246,0.15); color: #3b82f6; }
-        .tag-open { background: rgba(34,197,94,0.15); color: #22c55e; }
-    </style>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <title>调查问卷 · Performance Eval Agent</title>
+    <link rel="stylesheet" href="/static/questionnaire/form.css">
+    <link rel="stylesheet" href="/static/questionnaire/page.css">
+    <script src="/static/shared/config.js" defer></script>
+    <script src="/static/shared/api.js" defer></script>
+    <script src="/static/questionnaire/form.js" defer></script>
+    <script src="/static/questionnaire/app.js" defer></script>
 </head>
 <body>
-    <div class="container">
-        <!-- Header -->
-        <div style="display:flex; align-items:center; gap:16px; margin-bottom:24px;">
-            <a href="/" style="color:var(--muted); text-decoration:none;">← 返回</a>
-            <h1 style="font-size:1.4rem; font-weight:700;">📋 调查问卷</h1>
+    <header class="mast">
+        <div class="frame">
+            <a class="brand" href="/">
+                <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true" fill="none">
+                    <rect width="26" height="26" rx="7" fill="currentColor"/>
+                    <path d="M6 19V13M11 19V7M16 19V11M21 19V5" stroke="#101b2a" stroke-width="2.5"/>
+                </svg>
+                Performance Eval Agent
+            </a>
+            <a id="back-link" href="/">返回首页</a>
         </div>
-
-        <!-- Session Input -->
-        <div class="card" id="session-card">
-            <h3 style="margin-bottom:12px;">关联工作流会话</h3>
-            <div style="display:flex; gap:8px;">
-                <input id="session-input" placeholder="输入 session ID..." style="flex:1;" 
-                    value="">
-                <button class="btn btn-accent" onclick="loadQuestionnaire()">🚀 生成问卷</button>
-            </div>
+    </header>
+    <main class="frame" id="survey-page">
+        <div class="title-line">
+            <h1>调查问卷</h1>
+            <span id="version-label"></span>
         </div>
-
-        <!-- Controls -->
-        <div class="card hidden" id="controls-card">
-            <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
-                <label style="font-size:0.85rem;">最大题数:</label>
-                <button class="btn btn-accent" onclick="reloadQuestionnaire()">🔄 重新加载</button>
-                <button class="btn" onclick="exportAsCSV()">📥 导出 CSV</button>
-                <button class="btn btn-accent" onclick="submitAnswers()">📤 提交答卷</button>
-                <button class="btn" onclick="printQuestionnaire()">🖨️ 打印</button>
-            </div>
+        <details id="session-card" class="surface" open>
+            <summary id="session-heading">打开已发布的问卷</summary>
+            <form id="session-form">
+                <label for="session-input">工作流会话 ID</label>
+                <div class="session-row">
+                    <input id="session-input" name="session" type="text" maxlength="100" autocomplete="off"
+                           spellcheck="false" aria-describedby="session-help" required>
+                    <button class="primary" id="load-button" type="submit">打开问卷</button>
+                </div>
+                <p id="session-help">输入发布者提供的会话 ID。已收到问卷链接时，可以直接打开链接填写。</p>
+            </form>
+        </details>
+        <div id="notice" role="status" aria-live="polite" tabindex="-1"></div>
+        <div class="survey-layout" id="survey-layout" hidden>
+            <aside class="surface" id="stats-card" aria-label="作答进度">
+                <div class="progress-row">
+                    <strong id="progress-label">作答进度</strong>
+                    <span><b id="stat-answered">0</b> / <b id="stat-total">0</b></span>
+                </div>
+                <progress id="progress" aria-labelledby="progress-label" max="1" value="0"></progress>
+                <p id="required-summary"></p>
+                <div class="types">
+                    <span>量表 <b id="stat-likert">0</b></span>
+                    <span>选择 <b id="stat-choice">0</b></span>
+                    <span>开放 <b id="stat-open">0</b></span>
+                </div>
+                <div id="controls-card">
+                    <button id="reload-button" type="button">重新加载</button>
+                    <button id="export-button" type="button">导出个人 CSV</button>
+                    <button id="print-button" type="button">打印</button>
+                </div>
+            </aside>
+            <section id="answer-area" aria-label="填写答卷">
+                <div id="questionnaire-container"></div>
+                <div class="submit-row">
+                    <p id="submit-hint"></p>
+                    <button id="submit-button" type="button" class="primary">提交答卷</button>
+                </div>
+            </section>
         </div>
-
-        <!-- Stats -->
-        <div class="stats-card hidden" id="stats-card">
-            <div class="stat"><div class="num" id="stat-total">0</div><div class="lbl">总题数</div></div>
-            <div class="stat"><div class="num" id="stat-likert">0</div><div class="lbl">量表题</div></div>
-            <div class="stat"><div class="num" id="stat-open">0</div><div class="lbl">开放题</div></div>
-            <div class="stat"><div class="num" id="stat-answered">0</div><div class="lbl">已作答</div></div>
-        </div>
-
-        <!-- Questionnaire -->
-        <div id="questionnaire-container"></div>
-    </div>
-
-    <div id="toast-container"></div>
-
-    <script src="/static/questionnaire/app.js" defer></script>
+        <noscript>请启用 JavaScript 后打开问卷。</noscript>
+    </main>
 </body>
 </html>

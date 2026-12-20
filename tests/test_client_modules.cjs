@@ -130,15 +130,13 @@ function buildContext(fetchImpl) {
     ctx.globalThis = ctx;
     vm.createContext(ctx);
 
-    ['config', 'store', 'ui', 'api', 'workflow-controller'].forEach(name => {
-        vm.runInContext(fs.readFileSync(path.join(root, `frontend/shared/${name}.js`), 'utf8'), ctx, { filename: name + '.js' });
-    });
-
-    // 脚本已从 index.html 抽到 app.js：页面是 no-store，脚本走 /static 可缓存
+    // 以页面实际加载顺序执行，拆分脚本缺失及全局声明冲突都要使回归失败。
     const html = fs.readFileSync(path.join(root, 'frontend/client/index.html'), 'utf8');
-    assert.ok(html.includes('/static/client/app.js'), 'index.html 没引用 app.js');
-    const inline = fs.readFileSync(path.join(root, 'frontend/client/app.js'), 'utf8');
-    vm.runInContext(inline, ctx, { filename: 'client-app.js' });
+    const scripts = [...html.matchAll(/<script src="\/static\/([^"]+\.js)"/g)].map(match => match[1]);
+    assert.ok(scripts.includes('client/app.js'));
+    for (const file of scripts) {
+        vm.runInContext(fs.readFileSync(path.join(root, 'frontend', file), 'utf8'), ctx, {filename:file});
+    }
 
     return { ctx, elements, navLinks, sections, storage, history, location };
 }
@@ -281,6 +279,28 @@ test('仅内容区贴底跟随，上翻停留，滚回底部恢复，切换保�
     assert.equal(e.body().scrollTop, e.body().scrollHeight);
 });
 
+for (const via of ['SSE', '快照']) {
+    test(via + ' 推进时保留已经上翻的阅读步骤，主动跟随后转入当前步', () => {
+        const e = workflowContext();
+        e.emit('step_start', 4);
+        e.emit('token_delta', 4, {delta: 'long'.repeat(50)});
+        e.flush();
+        e.body().scrollTop = 35;
+        if (via === 'SSE') {
+            e.emit('step_complete', 4, {content: 'four'});
+            e.emit('step_start', 5);
+        } else {
+            e.ctx.applyWorkflowStatus({session_id: 'workflow-test', status: 'running',
+                current_step: 5, completed_steps: [4], step_summaries: [{step_number: 4, content: 'four'}]});
+        }
+        assert.equal(e.ctx.wfCurrentStep, 5);
+        assert.equal(e.ctx.wfSelectedStep, 4);
+        assert.equal(e.body().scrollTop, 35);
+        e.ctx.followWorkflow();
+        assert.equal(e.ctx.wfSelectedStep, 5);
+    });
+}
+
 test('旧任务的迟到事件不能写入新任务或切换当前步骤', () => {
     const e = workflowContext();
     e.emit('step_start', 4);
@@ -316,6 +336,9 @@ test('状态恢复能刷新所选步骤，保留手动选择，且相同轮询�
     status(5, [3, 4]);
     assert.equal(e.body(), previousBody, 'identical status must not reset input/scroll');
     status(6, [3, 4, 5], [{step_number: 5, content: 'five', version: 1}]);
+    assert.equal(e.ctx.wfSelectedStep, 5, '选中的未来步骤完成后仍保留阅读位置');
+    assert.match(e.panel.innerHTML, /five/);
+    e.ctx.followWorkflow();
     assert.equal(e.ctx.wfSelectedStep, 6);
     e.ctx.selectWfStep(5);
     assert.match(e.panel.innerHTML, /five/);
@@ -328,17 +351,31 @@ test('新评价清空旧内容、选中态、阅读位置以及尚未刷新的�
     const e = workflowContext();
     for (const id of ['wfStartBtn', 'wfRetryBtn', 'wfLayout', 'wfFileZone', 'wfProgress',
         'wfStopBtn', 'wfExports', 'wfProjectName', 'wfModel', 'wfMode', 'wfTemperature',
-        'wfTopP', 'wfUseRag', 'wfRequireApproval']) {
+        'wfTopP', 'wfUseRag', 'wfRequireApproval', 'manual-problem-input', 'report-title', 'score-rows',
+        'score-result', 'scoring-panel', 'template-list', 'template-name', 'template-type', 'wfApprovalFeedback',
+        'assembly-draft', 'assembly-draft-content']) {
         e.elements.set(id, makeElement(id));
         e.elements.get(id).value = '';
     }
     e.ctx.getToken = () => 'local-test';
-    e.ctx.readWorkflowEvents = async () => {};
+    e.ctx.confirm = () => true;
+    e.elements.get('wfProjectName').value = '新项目';
+    e.elements.get('wfModel').value = 'fixture';
+    e.elements.get('wfTopP').reportValidity = () => true;
+    vm.runInContext("wfModels = [{model:'fixture'}]", e.ctx);
     let requests = 0;
-    e.ctx.fetch = async () => { requests++; return {}; };
+    e.ctx.fetch = async (url, options) => {
+        assert.ok(url.endsWith('start-stream'));
+        assert.equal(JSON.parse(options.body).project_name, '新项目');
+        requests++;
+        return new Promise((_, reject) => options.signal.addEventListener('abort', () =>
+            reject(Object.assign(new Error('cancelled'), {name:'AbortError'})), {once:true}));
+    };
     e.emit('step_start', 4);
     e.emit('token_delta', 4, {delta: 'old-draft'});
-    e.ctx.wfStepScroll[4] = {top: 35, follow: false};
+    const view = vm.runInContext('wfView', e.ctx);
+    e.body().scrollTop = 35;
+    view.remember(4, e.body());
     e.ctx.wfRunning = false;
     e.ctx.startWorkflow();
     e.flush();
@@ -346,7 +383,10 @@ test('新评价清空旧内容、选中态、阅读位置以及尚未刷新的�
     assert.equal(requests, 1);
     assert.equal(e.ctx.wfSelectedStep, 0);
     assert.equal(Object.keys(e.ctx.wfStepContents).length, 0);
-    assert.equal(Object.keys(e.ctx.wfStepScroll).length, 0);
+    const probe = {scrollTop: 77};
+    view.restore(4, probe, false);
+    assert.equal(probe.scrollTop, 0);
+    e.ctx.wfStatusController.abort();
     assert.match(e.panel.innerHTML, /正在启动/);
 });
 
@@ -423,4 +463,85 @@ test('首屏按 hash 恢复模块，未知 hash 回落到 dashboard', async () =
     assert.equal(ctx.restoreTabFromHash(), 'questionnaire');
     location.hash = '#not-a-tab';
     assert.equal(ctx.restoreTabFromHash(), 'dashboard');
+});
+
+test('人工草稿存在时，不调模型也不让 AI 草稿覆盖本地输入', async () => {
+    const e = workflowContext();
+    e.ctx.wfRunning = false;
+    e.ctx.wfSelectedStep = 8;
+    e.ctx.wfDrafts[8] = {content:'人工草稿', version:1};
+    e.elements.set('wfStepChatMsgs',makeElement('wfStepChatMsgs'));
+    let calls = 0;
+    e.ctx.WBApi.post = async () => { calls++; return {}; };
+    e.ctx.showToast = () => {};
+    await e.ctx.refineStepContent(8,'精简');
+    assert.equal(calls, 0);
+    assert.equal(e.ctx.wfDrafts[8].content,'人工草稿');
+});
+
+test('切换会话后迟到的预览与历史正文不再显示', async () => {
+    const e = workflowContext();
+    e.ctx.wfRunning = false;
+    e.ctx.wfSelectedStep = 8;
+    const host = makeElement('wfStepChatMsgs');
+    e.elements.set('wfStepChatMsgs',host);
+    let resolve;
+    const pending = () => new Promise(done => { resolve = done; });
+    e.ctx.WBApi.post = e.ctx.WBApi.get = pending;
+    const preview = e.ctx.refineStepContent(8,'按建议修改');
+    const complete = resolve;
+    const history = e.ctx.showStepHistory(8);
+    complete({success:true,data:{draft:'过时预览'}});
+    await preview;
+    assert.doesNotMatch(host.innerHTML, /过时预览/);
+    e.ctx.wfSessionId = 'other';
+    resolve({success:true,data:[{is_current:true,version:1,content:'过时历史'}]});
+    await history;
+    assert.doesNotMatch(host.innerHTML, /过时历史/);
+});
+
+test('取消新建操作不会清空原项目待审批意见', () => {
+    const e = workflowContext();
+    e.ctx.wfRunning = false;
+    e.ctx.wfStatus = 'paused';
+    let cleared = 0;
+    e.ctx.confirm = () => false;
+    e.ctx.discardWorkflowDrafts = () => { cleared++; return true; };
+    e.ctx.prepareNewWorkflow();
+    assert.equal(cleared,0);
+    assert.equal(e.ctx.wfSessionId,'workflow-test');
+});
+
+test('结构化步骤按真实指标、零分和证据展示，保留未通过校验的原文', () => {
+    const e = workflowContext();
+    const raw = JSON.stringify({level1_indicators:[
+        {name:'投入',id:'A',children:[{name:'<材料>',id:'B',score:0}]}
+    ]});
+    e.ctx.wfStepContents[3] = raw;
+    const tree = e.ctx.stepBody(3, raw);
+    assert.match(tree,/<table>/);
+    assert.match(tree,/&lt;材料&gt;/);
+    assert.match(tree,/<td>0<\/td>/);
+    assert.match(e.ctx.stepBody(4,'{"scores":{"B":0}}'),/投入.*材料/);
+    const score = e.ctx.stepBody(7,'{"scores":{"B":{"actual_score":0,"evidence_id":"P1-1-1"}}}'+'\n分析');
+    assert.match(score,/P1-1-1/);
+    assert.match(score,/分析/);
+    assert.match(e.ctx.stepBody(3,'{有错误'),/有错误/);
+    assert.doesNotMatch(e.ctx.stepBody(4,'{}'),/<table>/);
+});
+
+test('窄屏切步或缩放后将选中的步骤移入列表视区，增量更新不抢列表的横向位置', () => {
+    const e = workflowContext();
+    const list = e.elements.get('wfStepperList');
+    Object.assign(list, {clientHeight: 50, scrollLeft: 0,
+        getBoundingClientRect: () => ({top:0, bottom:50, left:0, right:320})});
+    e.elements.get('wfStep8').getBoundingClientRect = () => ({top:4, bottom:45, left:295, right:455});
+    e.ctx.selectWfStep(8);
+    assert.equal(list.scrollLeft, 287);
+    list.scrollLeft = 100;
+    e.ctx.updateWfStepper();
+    assert.equal(list.scrollLeft, 100);
+    e.ctx.revealReadingStep(true);
+    assert.equal(list.scrollLeft, 387);
+    assert.equal(e.panel.scrollTop, 0);
 });

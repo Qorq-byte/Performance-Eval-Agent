@@ -10,7 +10,7 @@
 
 基于 FastAPI 和 LangGraph，网页端无需单独构建。
 
-[快速开始](#快速开始) · [完成第一次评价](#完成第一次评价) · [流程图](./docs/usage.zh-CN.md#运行流程) · [文档与参与](#文档与参与)
+[快速开始](#快速开始) · [完成第一次评价](#完成第一次评价) · [界面预览](#界面预览) · [流程图](./docs/usage.zh-CN.md#运行流程) · [文档与参与](#文档与参与)
 
 ## 快速开始
 
@@ -44,6 +44,40 @@ python -m backend.main
 4. **导出报告**　修订正文，复核受影响的步骤，重新组装后导出 Word 或 PDF。
 
 首次试用建议使用模拟资料。模型服务商可能收到项目原文片段，并按调用计费。
+
+## 界面预览
+
+以虚构的市政道路工程为例，展示第 14 步组装完成的报告。截图中的项目资料和模型回复均为模拟内容。
+
+![14 步评价全部完成，右侧显示报告正文、一致性检查结果和 Word、PDF 导出入口](./docs/assets/screenshots/workflow.png)
+
+<details>
+<summary>项目配置与资料上传</summary>
+
+![评价配置页显示已解析的项目资料、模型选择和人工确认选项](./docs/assets/screenshots/setup.png)
+
+</details>
+
+<details>
+<summary>指标体系与人工审批</summary>
+
+![第 3 步列出三级指标及分值，评审员可以退回修改或确认通过](./docs/assets/screenshots/approval.png)
+
+</details>
+
+<details>
+<summary>报告编辑与实时预览</summary>
+
+![左侧编辑报告正文，右侧实时预览章节标题和建设任务表格](./docs/assets/screenshots/editor.png)
+
+</details>
+
+<details>
+<summary>移动端项目问答</summary>
+
+<img src="./docs/assets/screenshots/mobile-chat.png" width="310" alt="手机端项目问答展示资金来源、支出进度和参考资料入口">
+
+</details>
 
 ## 文档与参与
 

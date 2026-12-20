@@ -10,7 +10,7 @@ Create **performance reports for publicly funded projects**. Check each score ag
 
 Built with FastAPI and LangGraph. The browser interface needs no separate build.
 
-[Quick start](#quick-start) · [Your first evaluation](#your-first-evaluation) · [Workflow diagram](./docs/usage.md#runtime-flow) · [Documentation](#documentation)
+[Quick start](#quick-start) · [Your first evaluation](#your-first-evaluation) · [Screenshots](#screenshots) · [Workflow diagram](./docs/usage.md#runtime-flow) · [Documentation](#documentation)
 
 ## Quick start
 
@@ -44,6 +44,40 @@ Open [the login page](http://127.0.0.1:8000/login) and register an account. If s
 4. **Export** the report to Word or PDF after reviewing any flagged steps.
 
 Use sample documents for your first run. A configured model provider may receive excerpts and charge for requests.
+
+## Screenshots
+
+The final step assembles a report for a fictional road project. These screenshots show the Chinese interface with sample documents and simulated model responses.
+
+![All 14 steps completed, with the assembled report, consistency checks and Word and PDF export options](./docs/assets/screenshots/workflow.png)
+
+<details>
+<summary>Project setup and file upload</summary>
+
+![A parsed project document, model selector and manual approval settings](./docs/assets/screenshots/setup.png)
+
+</details>
+
+<details>
+<summary>Indicators and manual approval</summary>
+
+![A reviewer can approve the three levels of indicators and their point values or request changes at step 3](./docs/assets/screenshots/approval.png)
+
+</details>
+
+<details>
+<summary>Report editor and live preview</summary>
+
+![The report editor shows Markdown on the left and a live preview of headings and a construction table on the right](./docs/assets/screenshots/editor.png)
+
+</details>
+
+<details>
+<summary>Project chat on mobile</summary>
+
+<img src="./docs/assets/screenshots/mobile-chat.png" width="310" alt="Mobile chat shows funding sources, budget progress and a link to supporting references">
+
+</details>
 
 ## Documentation
 

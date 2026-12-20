@@ -15,6 +15,8 @@
         completed: '✅',
         running: '🔄',
         awaiting: '⏸️',
+        paused: '⏸️',
+        cancelled: '⏹️',
         error: '❌',
         pending: '⏳'
     };
@@ -23,6 +25,8 @@
         completed: '已完成',
         running: '生成中',
         awaiting: '待确认',
+        paused: '已暂停',
+        cancelled: '已停止',
         error: '失败',
         pending: '未开始'
     };
@@ -72,7 +76,9 @@
                 out[n] = 'completed';
             } else if (n === current) {
                 if (sessionStatus === 'failed') out[n] = 'error';
-                else if (sessionStatus === 'awaiting_approval' || sessionStatus === 'paused') out[n] = 'awaiting';
+                else if (sessionStatus === 'awaiting_approval') out[n] = 'awaiting';
+                else if (sessionStatus === 'paused' || sessionStatus === 'cancelled') out[n] = sessionStatus;
+                else if (sessionStatus === 'completed' || sessionStatus === 'not_found') out[n] = 'pending';
                 else out[n] = 'running';
             } else {
                 out[n] = 'pending';

@@ -8,7 +8,7 @@ from backend.services.auth_service import (
 )
 from backend.middleware.auth_middleware import (
     create_access_token, create_refresh_token,
-    get_current_user, get_admin_user
+    get_current_user, get_admin_user, token_version_matches
 )
 from backend.models.user_models import User
 from backend.utils.time_utils import utc_iso
@@ -90,10 +90,10 @@ def register(req: RegisterRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/admin/create-user", dependencies=[Depends(get_admin_user)])
-def admin_create_user(req: RegisterRequest, db: Session = Depends(get_db)):
+def admin_create_user(req: RegisterRequest, db: Session = Depends(get_db),
+                      admin: User = Depends(get_admin_user)):
     try:
-        # 管理员代办的口令，本人未参与设定 → 首登必须自己改一次
-        user = create_user(db, req.username, req.password, req.phone, must_change_password=True)
+        user = create_user(db, req.username, req.password, req.phone, must_change_password=True, actor=admin)
         return {
             "success": True,
             "message": f"用户 '{req.username}' 创建成功",
@@ -125,12 +125,12 @@ def list_users(db: Session = Depends(get_db)):
 
 
 @router.post("/users/{user_id}/toggle-status", dependencies=[Depends(get_admin_user)])
-def toggle_user_status(user_id: int, db: Session = Depends(get_db)):
+def toggle_user_status(user_id: int, db: Session = Depends(get_db), admin: User = Depends(get_admin_user)):
     try:
         user = get_user_by_id(db, user_id)
         if not user:
             raise HTTPException(status_code=404, detail="用户不存在")
-        user = update_user_status(db, user_id, not user.is_active)
+        user = update_user_status(db, user_id, None, actor=admin)
         return {
             "success": True,
             "message": f"用户状态已更新: {'启用' if user.is_active else '禁用'}"
@@ -148,11 +148,25 @@ def init_admin(db: Session = Depends(get_db)):
         "data": {"username": admin.username}
     }
 
+
+class RefreshRequest(BaseModel):
+    refresh_token: str | None = None
+    refresh_token_str: str | None = None
+
+
 @router.post("/refresh")
-def refresh_token(refresh_token_str: str, db: Session = Depends(get_db)):
-    """使用refresh token获取新的access token"""
+def refresh_token(refresh_token_str: str | None = None, db: Session = Depends(get_db),
+                  body: RefreshRequest | None = None):
+    """新客户端在 JSON 中传递刷新凭据，兼容旧版查询参数。"""
     from backend.middleware.auth_middleware import decode_token
-    payload = decode_token(refresh_token_str)
+
+    supplied = [refresh_token_str]
+    if body:
+        supplied.extend([body.refresh_token, body.refresh_token_str])
+    credentials = {value.strip() for value in supplied if value is not None}
+    if len(credentials) != 1 or "" in credentials:
+        raise HTTPException(status_code=422, detail="请提供唯一有效的刷新凭据")
+    payload = decode_token(credentials.pop())
     if payload is None or payload.get("type") != "refresh":
         raise HTTPException(status_code=401, detail="无效的刷新凭据")
     user_id = payload.get("user_id")
@@ -160,7 +174,7 @@ def refresh_token(refresh_token_str: str, db: Session = Depends(get_db)):
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="用户不存在或已被禁用")
     # 改过密码的账号，之前签发的 refresh token 一并作废（否则偷到 refresh 就能续命）
-    if int(payload.get("ver") or 0) != int(getattr(user, "token_version", 0) or 0):
+    if not token_version_matches(payload, user):
         raise HTTPException(status_code=401, detail="登录状态已失效，请重新登录")
     new_access = create_access_token(data={
         "user_id": user.id,

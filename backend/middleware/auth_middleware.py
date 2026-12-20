@@ -76,6 +76,23 @@ def create_refresh_token(data: dict) -> str:
     return _sign_token(to_encode)
 
 
+def issue_session_tokens(user: User) -> dict[str, str]:
+    """改密后给当前设备同时补发访问令牌及刷新令牌。"""
+    identity = {"user_id": user.id, "username": user.username, "ver": int(user.token_version or 0)}
+    return {
+        "access_token": create_access_token({**identity, "role": user.role.value}),
+        "refresh_token": create_refresh_token(identity),
+    }
+
+
+def token_version_matches(payload: dict, user: User) -> bool:
+    # 老账号尚未改密或切换状态时，兼容此前不含 ver 的令牌。
+    try:
+        return int(payload.get("ver", 0)) == int(getattr(user, "token_version", 0) or 0)
+    except (TypeError, ValueError):
+        return False
+
+
 def decode_token(token: str) -> Optional[dict]:
     """解码并验证token"""
     if not SECRET_KEY:
@@ -83,8 +100,8 @@ def decode_token(token: str) -> Optional[dict]:
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         return payload
-    except JWTError as e:
-        logger.warning(f"Token解码失败: {e}")
+    except JWTError:
+        logger.warning("无效或已过期的认证凭据")
         return None
 
 # ═══════════════════════════════════════════════════════
@@ -146,7 +163,7 @@ async def get_current_user(
     # 改密后旧 token 立即失效：JWT 里的 ver 与账号上的 token_version 必须一致。
     # 老 token 没有 ver claim，取默认 0 —— 正好等于老用户列的初始值，
     # 所以这次升级不会把任何人踢下线；只有「改密之后」才会对不上。
-    if int(payload.get("ver") or 0) != int(getattr(user, "token_version", 0) or 0):
+    if not token_version_matches(payload, user):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="登录状态已失效，请重新登录",

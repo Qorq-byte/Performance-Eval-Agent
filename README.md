@@ -2,18 +2,16 @@
 
 # Performance Eval Agent
 
-**Weeks of performance-evaluation paperwork, compressed into one conversation**
+**From project files to a public-sector performance report you can review**
 
-A multi-step LangGraph agent that turns public-sector performance evaluation — *read the
-files, design the indicators, score every item, write the report* — into an auditable,
-resumable, human-supervised pipeline.
+A FastAPI and LangGraph workspace for designing indicators, checking scores against source material, editing the report and exporting it as Word or PDF.
 
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.109%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![LangGraph](https://img.shields.io/badge/LangGraph-0.0.20%2B-1C3C3C?logo=langchain&logoColor=white)](https://github.com/langchain-ai/langgraph)
 [![MySQL](https://img.shields.io/badge/MySQL-8.0-4479A1?logo=mysql&logoColor=white)](https://www.mysql.com/)
-[![Python tests](https://img.shields.io/badge/Python_tests-906_passed-brightgreen)](#tests)
-[![JavaScript tests](https://img.shields.io/badge/JavaScript_tests-71_passed-brightgreen)](#tests)
+[![Python tests](https://img.shields.io/badge/Python_tests-pytest-3776AB)](#tests)
+[![JavaScript tests](https://img.shields.io/badge/JavaScript_tests-node%3Atest-339933)](#tests)
 [![CI](https://github.com/Qorq-byte/Performance-Eval-Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/Qorq-byte/Performance-Eval-Agent/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
@@ -21,422 +19,237 @@ resumable, human-supervised pipeline.
 
 [Quick start](#quick-start) · [Runtime flow](#runtime-flow) · [API reference](./docs/API.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md)
 
-![Animated runtime flow: materials are uploaded, FastAPI streams a 15-node LangGraph state graph, three steps pause for human confirmation, pure-program guardrails check the output, and the report is exported to Word or PDF](docs/assets/workflow.svg)
+![Animated workflow showing uploads, evaluation steps, optional approvals, consistency checks and report export](docs/assets/workflow.svg)
 
-<sub>The sweep above is the real execution order — 15 nodes, 3 human gates, and a guardrail layer that never calls a model.</sub>
+<sub>The diagram shows initialisation and 14 evaluation steps. Optional approval points follow steps 3, 6 and 11.</sub>
 
 </div>
 
----
-
 ## What this is
 
-**Performance Eval Agent** targets performance evaluation in finance, audit and legislative settings:
-project expenditure, whole-of-department, sub-national government operations, special-purpose
-bonds, social-security funds. Upload the source material and the system produces the document
-checklist, core-information extraction, a three-level indicator system, score allocation,
-scoring criteria, per-item scores, problem diagnosis, recommendations and a comprehensive
-conclusion — assembled into an exportable Word / PDF report.
+Performance Eval Agent helps public finance, audit and legislative teams evaluate projects, departments, subnational government operations, special-purpose bonds and social security funds. You can also design custom indicators. Each project keeps step outputs, citations, revisions and a report so reviewers can trace a score, fill gaps or revisit a decision.
 
-It is not a wrapper that asks a model to "write a report". The effort here goes into
-**marking the untrustworthy parts of the output instead of smoothing them over**:
+**New users** can start with [local setup](#quick-start) and the [workflow demonstration and evaluation limits](./docs/optimization/ai-evaluation.md). Before upgrading an existing deployment, read [migration and rollback](./docs/optimization/migration.md). The [engineering review](./docs/optimization/README.md) tracks changes and verification. The linked project reports are in Chinese.
 
-- every score must land on a specific line, section, or retrieved evidence — otherwise it is
-  listed separately and kept **out** of the total;
-- every JSON output passes a shape check, gets one repair attempt, and falls back to
-  **manual review** — never to a silent empty result;
-- every document set declares *how much text it had, how much was actually used, and what was
-  left out* — instead of pretending it read everything;
-- every request carries a `request_id`, returned to the user on failure, so one log line
-  locates the whole chain.
+## What changed and how to upgrade
 
----
+- **Review scores.** Project evidence and exports with matching names stay separate across sessions. Missing scores remain open for review. An explicit zero counts towards the total. After revising an earlier step, review the flagged sections before rebuilding the report.
+- **Resume work.** Reconnect after a network interruption. Approvals, pauses and retries stay with the original project. Run one instance with one worker. Finish pending tasks before a restart. Saved content remains readable afterwards.
+- **Upgrade data.** Surveys retain their versions and chat turns retain their sources. Startup creates two tables and adds missing answer fields as needed. Rehearse backup and recovery on a copy with the [migration guide](./docs/optimization/migration.md).
+
+The [verification report](./docs/optimization/final-report.md) covers both databases, browser interactions and test limitations. The 14-step replay used synthetic documents and a local model simulator. Check evidence and scores with your chosen model before using the results.
 
 ## Runtime flow
 
-Fifteen nodes: an initialisation node plus fourteen evaluation steps. Every node writes into a
-shared, typed state. Completed steps can be inspected, edited and rolled back; failed steps
-can be retried while their in-process checkpoint remains available.
+Open the evaluation workspace in the client, create a project and upload sample files. Check the parsing result for each file, then choose a model, a review perspective, an indicator type and a report template. You can enable knowledge-base retrieval and manual approval separately.
 
 | # | Step | Output |
 |:--:|------|--------|
-| 0 | Initialise | Parsed PDF / Word / Excel / images, per-file line counts |
+| 0 | Initialise | Read uploaded material and collect extraction results |
 | 1 | Required documents | Checklist of what the evaluation needs |
 | 2 | Core information | Extracted facts, categorised for later retrieval |
-| 3 | Indicator system | Three-level indicators — ◆ human gate |
+| 3 | Indicator system | Three-level indicators — ◆ optional approval |
 | 4 | Score allocation | Point budget per indicator |
 | 5 | Scoring criteria | What full / partial / zero credit means |
-| 6 | Indicator table | The rendered evaluation table — ◆ human gate |
+| 6 | Indicator table | The rendered evaluation table — ◆ optional approval |
 | 7 | Scores & analysis | Per-indicator score + reason + citation anchor |
 | 8 | Lessons learned | What worked, with supporting evidence |
 | 9 | Problems & causes | Issues, root causes, evidence |
-| 10 | Recommendations | Mapped from problem IDs to actions |
-| 11 | Comprehensive conclusion | Overall rating — ◆ human gate |
+| 10 | Recommendations | Proposed actions for identified problems |
+| 11 | Comprehensive conclusion | Overall rating — ◆ optional approval |
 | 12 | Basic information | Project background section |
 | 13 | Work profile | How the evaluation was carried out |
 | 14 | Final report | Assembled document, consistency-checked |
 
-◆ marks the three `interrupt()` checkpoints. The `/api/agent/workflow/approve` endpoint is wired and the
-graph structure supports pausing, but the current build runs straight through by default —
-turning a gate on does not require touching the flow.
-
-Each step's result is stored in `step_results` with its body text, `structured_status`, the
-pre-repair `raw_content` (if any) and that step's evidence set — so any step can be inspected,
-rewritten by the model, or exported individually.
-
----
+◆ marks an additional approval node. The start request defaults to `require_approval=false`. With approval enabled, `interrupt()` waits for a decision after each marked step. Send `session_id`, `approval_step`, `approved` and optional `feedback` to `POST /api/agent/workflow/approve`. A rejection leaves the workflow at that approval point until a reviewer approves. Use the separate `pause` and `resume` endpoints for a user-requested pause.
 
 ## Core capabilities
 
-| Capability | What it does |
-|---|---|
-| **15-node state graph** | LangGraph `StateGraph`, typed shared state, failed-step retries, manual edits and version rollback |
-| **Six indicator types** | Project expenditure / whole-of-department / sub-national government / special bond / social-security fund / custom — the type actually changes generation |
-| **Explainable scoring** | Six citation-anchor classes, seven disposition states; an anchor that resolves to a line *not* in this step's evidence becomes weak and is **excluded from the total** |
-| **Structured-output fallback** | Shape check → one repair → `manual_review`; a repair may not shrink the result, and the original body is archived |
-| **Long-document coverage** | Locator-aware chunking, head/tail budget, coverage statement, compressed summary of unused text; `used + omitted == total` reconciles |
-| **SSE streaming** | Per-step content buffers survive navigation; bottom-follow pauses when scrolling up; shared event-ID replay support |
-| **Questionnaires** | Open published forms from the whole card without regenerating them; returning restores filters and refreshed statistics |
-| **Critique and candidate selection** | Steps 9/10 support critique-revise with a review ledger; compare and adopt model candidates |
-| **Cross-step consistency** | Pure program, zero tokens: score totals, rating-vs-score contradictions, self-reported scores that disagree with computed ones |
-| **Real export** | Word via `python-docx`, PDF via `reportlab` with native CJK; font, size, spacing and margin options |
-| **Restart-safe** | Session in MySQL plus a `state_backups/*.json` disk projection — past reports stay viewable, exportable, editable |
-| **No build step** | Plain HTML/CSS/JS with shared modules: no npm, no bundler, no `node_modules` |
+| Task | What you can do |
+| --- | --- |
+| Read files | Upload text-based PDF, DOCX, XLSX, TXT, CSV, JPEG, PNG or BMP files up to 50 MiB each. Check `parse_success` before using a file. Convert old DOC and XLS files first. Run OCR on scanned PDFs before upload. Image recognition requires Tesseract with Chinese and English language data. |
+| Inspect evidence | Retrieve passages from project files with source locations. Enable `use_rag` to include knowledge-base entries. Coverage records distinguish original, included and omitted characters. Summaries of long files have a separate budget. |
+| Edit and review steps | Inspect completed text in `step_results`, preview AI edits, save manual changes, compare versions and roll back. Review affected steps in `review_steps` order. Adjust allocations in the indicator tree at step 3. Step 4 is read-only. |
+| Compare outputs | Compare and select model candidates. Steps 9 and 10 can check for missing issues and recommendations, enabled by default in the API. Additional calls increase usage. |
+| Assemble reports | Edit modules, chapter order and typography. Choose `simple` to omit the contents page, `standard` for the regular layout or `detail` to include a list of project files when available. The service checks for inconsistent totals, ratings and report text before Word and PDF export with `python-docx` and `reportlab`. |
+| Collect responses | Publish a versioned questionnaire from the project indicators. Use scales, single or multiple choice and open text. Respondents may remain anonymous. Owners can view statistics and export CSV by version. |
+| Ask the assistant | Select one of your projects, choose uploaded files or explicitly use no project context. Inspect citations, rename a conversation, stop generation or retry. Conversation history is scoped to the selected sources. |
+| Administer the service | Manage users, models, prompt versions, knowledge entries, thresholds and notifications. Inspect usage, audit records, health and retention previews. |
 
----
+## Automated checks and human review
 
-## What the program guarantees — and what it does not
+**Structured output in steps 3, 4 and 7** goes through JSON parsing and checks on containers and usable entries. On a structural error, the system attempts at most one repair. It compares item counts and numeric scores to catch lost entries. If repair fails, reviewers can inspect the original text under `manual_review`. People still need to assess indicator design, the strength of the evidence and whether recommendations are practical.
 
-This distinction is in the README so a reader knows which claims can be cited and which must be
-reviewed by a human.
+### Scoring and evidence
 
-**Program-guaranteed (enforced by code, covered by tests)**
+The workflow retrieves project passages with BM25 and Chinese bigrams and selects evidence for each step. Knowledge-base entries can supply rules and context. A knowledge-base citation alone cannot establish a fact about the project. The input budget limits long documents. The system can summarise omitted sections in batches. `used_chars + omitted_chars = total_chars` tracks text allocation, and summaries can still miss details.
 
-- Resource ownership: workflows, reports, questionnaires and exports are checked against
-  `user_id` — anonymous gets 401, cross-user gets 404;
-- Idempotent start: one `session_id` registers once, a repeat start returns 409;
-- Scoring discipline: model output must pass ID / range / evidence checks before entering the
-  structured result; anything missing is marked pending;
-- Evidence integrity: an evidence item must appear verbatim in the source; a citation must
-  resolve to this step's evidence pool or a locator in the source;
-- Transport: SSE data frames carry an increasing `id`, `Last-Event-ID` supports replay, and heartbeats are comment
-  frames;
-- Traceability: every response carries `X-Request-ID`, error bodies echo `request_id`, and the
-  third log segment is that ID;
-- Export idempotency: identical content and layout render once per 10 minutes, `reused=true`;
-- Structured output: one repair, otherwise `manual_review` with the original text preserved;
-- Coverage arithmetic: `used_chars + omitted_chars == total_chars`, and the declared numbers
-  match what was actually put into the prompt.
+A model score must match a current indicator, fall within its allowed range and include a reason and verifiable support. Supported references include a retrieved project evidence ID (`evidence_id`), a material ID in the prompt (`material_id`), a retrieved file and line (`evidence_locator`), a mapped section number (`section_ordinal`) or an original heading (`heading`). A source line outside this step's retrieval (`material_locator`) is flagged for review.
 
-**Model-dependent (the program can flag, not guarantee)**
+| `disposition` status | Meaning | Counted |
+| --- | --- | --- |
+| `accepted` | A usable score is available for this indicator | Yes |
+| `model_pending` | The model requested verification or more evidence | No |
+| `anchor_weak` | A real source line outside this step's retrieved evidence | No |
+| `anchor_too_coarse` | Only the file is identified | No |
+| `anchor_unresolved` | The citation cannot be located | No |
+| `score_invalid` | Missing, invalid or out-of-range score | No |
+| `reason_missing` | Missing scoring rationale | No |
+| `not_mentioned` | No score entry for this indicator | No |
 
-- Factual accuracy of prose: amounts, dates and outputs match the source only through evidence
-  citation plus human review;
-- Professional judgement in indicator design: levels and weights are domain calls;
-- Feasibility of recommendations: the program flags low-score indicators missing from problems or
-  recommendations, but cannot assess whether the advice is sound;
-- Sufficiency of scoring rationale: the program checks that evidence exists, not that the
-  argument holds;
-- Full coverage of very long documents: beyond the budget, text is still truncated —
-  map-reduce is not implemented.
+Leaving a field blank and explicitly entering zero have different effects. `total_score` is the sum of the valid scores available so far. `complete` requires a valid allocation and a score for every leaf indicator. Otherwise `score_100` is `null` and the rating is pending verification. Review `no_evidence_scored` separately. It counts cases scored under a rule for missing documentation, a limitation that should be disclosed in the report.
 
-**Deployment semantics**
+### Projects, reports, questionnaires and chat
 
-- Progress and token deltas live inside the process that accepted the request — **single
-  worker**;
-- Checkpoints are an in-process `MemorySaver`: an unfinished run cannot be resumed after a
-  restart (completed steps and manual edits are recovered from MySQL / the disk projection).
+`GET /api/client/dashboard` distinguishes all your projects (`project_count`), completed workflows (`completed_workflows`) and projects with nonempty saved reports (`total_reports`). In `GET /api/client/reports`, `total` counts matches after filtering and `summary` covers all your projects. For workflow usage, `tokens_used=null` means the provider has yet to report usage. `estimated=true` on a streamed count marks an estimate.
 
----
+- **Reports** use revisions. The manually saved database copy takes precedence. Supply the most recent `revision` when saving or reassembling. On HTTP 409, keep the draft and reconcile it with the latest version. If `draft=true`, review upstream changes first, then reassemble step 14 and export. Matching exports can be reused for up to ten minutes by default. Look for `reused=true`.
+- **Questionnaires** are versioned. Opening a published form only reads that version. Generate a form or add questions explicitly. Send `questionnaire_version` and `submission_id`, reusing the same ID on retries. Signed-in submissions are associated with the account and version. Use `questionnaire_version=legacy` to inspect answers that predate versioning. Their row count cannot establish the number of respondents.
+- **Chat** supports explicit context. Choose `project`, `files`, `none` or `auto` for `context_mode`. Pass `workflow_session_id` for a project and the relative `file_path` values returned by your uploads in `file_paths` for attachments. Old conversations without recorded sources start unlinked. Retry the same question with the original `request_id`. A completed turn saves the message pair and provider usage when available. Voice input depends on the browser. Search is local to the conversation, and you choose when to insert canvas notes into a prompt.
 
-## Structured output: validate → repair → manual review
+### Streaming and step navigation
 
-Steps 3, 4 and 7 require JSON. All three share one path:
+Start a workflow with `POST /api/agent/workflow/start-stream`. A unique `session_id` lets you detect an accidental repeat start, which returns HTTP 409. You can inspect an earlier step while execution continues. Scrolling up pauses automatic following. The final text replaces the streamed draft.
 
-1. **Parse** the code block, or the first complete object, out of the model response.
-2. **Shape-check** the top-level structure, container types and whether any usable entry exists.
-3. **Repair once**, feeding back the specific error plus the original body — never "make it
-   shorter".
-4. **Shrink gate**: the repaired version must not contain fewer entries, nor fewer numeric
-   scores, than the original. A repair that shrinks is rejected and the original is kept for
-   manual review.
-5. **Manual review** otherwise: the full original output is preserved with a warning. No regex
-   improvisation, no silent empty result.
-
-Two failure modes were measured and closed here, because both were real:
-
-- A repair prompt that told the model "rather write fewer entries than invent one" was observed
-  cutting 20 entries down to 5 — the instruction now forbids dropping anything;
-- Echoing the original body back was capped at 6,000 characters, so a normal ~12,000-character
-  step-7 output let the model see only 11 of 20 indicators. The cap is now per-step, and the
-  shrink gate compares against the original JSON rather than against body length: one real
-  case went 12,608 → 2,745 characters with all 26 entries and all 6 scores intact.
-
----
-
-## Scoring: why a score lands or does not
-
-Model-written citations are extremely varied, and a binary accept/reject would both reject valid
-citations and admit fabricated ones. So resolution is graded, and disposition is recorded per
-indicator:
-
-| Anchor class | Resolves against | Disposition |
-|---|---|---|
-| `evidence_id` | this step's evidence pool | `accepted` — counted |
-| `material_id` | an ID issued in the prompt | `accepted` — counted |
-| `evidence_locator` | file name + line number from retrieval | `accepted` — counted |
-| `section_ordinal` | "part N / chapter N" mapped back to the source | `accepted` — counted |
-| `heading` | quoted heading text found in the source | `accepted` — counted |
-| `material_locator` | a line number inside the source, but not in this step's evidence | `anchor_weak` — visible, **not counted** |
-
-| Disposition | Meaning | Counted |
-|---|---|:--:|
-| `accepted` | Citation resolves, entry usable | ✅ |
-| `model_pending` | Model itself says "insufficient material / to be verified" | ❌ |
-| `anchor_weak` | Resolves to a source line that is not in this step's evidence | ❌ |
-| `anchor_unresolved` | Citation cannot be resolved at all | ❌ |
-| `score_invalid` | Score is not a legal number (e.g. "very high") | ❌ |
-| `reason_missing` | No scoring rationale | ❌ |
-| `not_mentioned` | Model never mentioned this indicator | ❌ |
-
-Why keep weak anchors out of the total? In one measured run, 3 of 4 "paragraph 1" citations
-carried the model's own reason "cannot evaluate, provisionally scored at the 1.00 baseline".
-Letting them through would have raised the total from 30.0 to 33.0 — a better-looking number
-that would have been false. They get their own identity instead: **visible, checkable, not
-pretended.**
-
----
-
-## Streaming and step navigation
-
-- The viewed step is separate from the executing step. Navigation keeps receiving output, and returning to a running step immediately restores all received content.
-- Each step has its own buffer and status message. Viewing the executing step follows later steps; manually inspecting another step keeps that selection.
-- The content pane follows output when at the bottom or within 24px. Scrolling up pauses following; returning to the bottom resumes it. Reading positions are remembered per step.
-- Final content replaces the draft. A new run clears old buffers, and late events from an older session are ignored.
-- SSE data frames use increasing `id` values for de-duplication. The in-process `progress_bus` keeps the latest 400 frames; heartbeats are comments.
-- The shared controller supports replay through `GET /api/agent/workflow/{session_id}/stream` and `Last-Event-ID`. After the client's startup connection drops, status polling recovers progress, normally every 5 seconds.
-- A resumed connection does not continuously receive new `token_delta` events. Final bodies are recovered through `step_complete` or the status endpoint. In-page buffers do not guarantee recovery of all unfinished token history after a browser refresh.
-- Progress and deltas remain in-process: deploy with one worker.
-
----
+- Workflow SSE events carry an `event` field inside the JSON `data` payload. Deduplicate by increasing `id`. Reconnect to `GET /api/agent/workflow/{session_id}/stream` with `Last-Event-ID` to replay missing events and continue receiving live deltas. The in-process buffer holds up to 400 recent frames per workflow. A snapshot may replace older frames. On `replace=true`, replace the current draft. Check `GET /api/agent/workflow/{session_id}/status` for the current state.
+- Chat uses `POST /api/client/ai/chat/stream` and the SSE `event` line for `delta`, `done` and `error`. After a disconnect, inspect the conversation before sending a new question.
+- Private project endpoints check authentication and ownership. Published questionnaire links allow anonymous responses. Use the `X-Request-ID` response header for support and the chat request body's `request_id` for retry deduplication.
 
 ## Quick start
 
-### Docker
-
-```bash
-cp .env.example .env                  # at minimum: one LLM API key + MySQL connection
-docker build -t performance-eval-agent .
-docker run -d --name performance-eval-agent -p 8000:8000 --env-file .env performance-eval-agent
-```
-
-`MYSQL_HOST` in `.env` must be reachable **from inside the container**: use
-`host.docker.internal` on Windows / macOS, or the host's LAN IP (or `--network host`) on Linux.
-
-Open <http://localhost:8000>. Default administrator is `admin` / `Admin@123456` — **change it
-immediately**.
-
-> The app does not need Redis today; `docker-entrypoint.sh` only waits for Redis when
-> `REDIS_URL` is explicitly set.
-
-### Local
-
-Use **Python 3.13** to match CI and MySQL 8.0. The Dockerfile currently declares Python 3.11; dependency files are the source of truth. Node.js 22 is only needed for frontend tests, not for serving the app.
-
-Clone the repository, then create an environment for your platform:
+The application reports version `1.0.0` by default. Use Python 3.13 and MySQL 8.x for local development. CI uses Python 3.13 and Node.js 22. The Dockerfile uses Python 3.11. The web client uses plain HTML, CSS and JavaScript, with no Node.js runtime or build step.
 
 ```bash
 git clone https://github.com/Qorq-byte/Performance-Eval-Agent.git
-cd performance-eval-agent
+cd Performance-Eval-Agent
 ```
 
-Windows PowerShell:
+### 1. Prepare MySQL and configuration
+
+For a new installation, create the example database with an account allowed to create databases. For an existing installation, back up the original database, keep its name and follow the [migration guide](./docs/optimization/migration.md).
+
+```bash
+mysql -u root -p -e "CREATE DATABASE IF NOT EXISTS ai_grade_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+```
+
+Copy [`.env.example`](./.env.example) to `.env` at the repository root for a new installation. Keep any existing configuration. Check the following settings before starting.
+
+| Setting | Purpose and expected values |
+| --- | --- |
+| `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE` | Match the target database. The default port is `3306` and the example database is `ai_grade_db`. Use an application account allowed to initialise its tables. |
+| `JWT_SECRET_KEY` | Use a private random value. Missing or placeholder database credentials or signing keys block startup. |
+| `SECRET_ENCRYPTION_KEY` | Encrypts provider keys saved in the admin panel. New keys can be stored in plaintext if omitted. Preserve the original value across upgrades. |
+| `DASHSCOPE_API_KEY`, `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Configure a provider here or through the admin panel after startup. Provider keys are optional at startup. Generation and chat require an available model. |
+| `DEFAULT_MODEL`, `TEMPERATURE`, `TOP_P`, `MAX_TOKENS` | Environment defaults are `deepseek-chat`, `0.7`, `0.9` and `4000`. An admin-selected model may take precedence. Requests and steps can supply their own generation settings. |
+| `HOST`, `PORT`, `DEBUG`, `ALLOWED_ORIGINS` | The default bind address is `0.0.0.0`. For local use set `HOST=127.0.0.1`. The default port is `8000` and debug mode is off. Specify allowed origins as a comma-separated list with scheme and port. |
+| `ACCESS_TOKEN_EXPIRE_MINUTES`, `REFRESH_TOKEN_EXPIRE_DAYS` | Defaults are 1440 minutes for access tokens and 30 days for refresh tokens. |
+
+Generate separate signing and encryption keys in a local password manager. Once dependencies are installed, `python -m backend.services.secret_box` can also generate the encryption key in a private terminal. Keep `.env` out of version control. The admin catalog can override environment entries by display name or model ID. External endpoints require HTTPS. Save separate credentials for custom endpoints. `GET /api/client/ai/models` lists enabled models with an endpoint and credentials. A provider connectivity test makes a real request and may incur charges.
+
+### 2. Run locally
+
+**Windows PowerShell**
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-Copy-Item .env.example .env
 ```
 
-Linux / macOS:
+**Linux / macOS**
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-cp .env.example .env
 ```
 
-Edit `.env`: set the MySQL connection, `JWT_SECRET_KEY`, and at least one valid model API key. Generate a JWT secret with `python -c "import secrets; print(secrets.token_hex(32))"`. Create the database and start the service; tables are created on first startup:
+Check dependencies and configuration first. The `--check-db` option adds a read-only database probe. Start the service once you have verified the target environment.
 
 ```bash
-mysql -u root -p -e "CREATE DATABASE IF NOT EXISTS ai_grade_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+python -m backend.diagnostics
+python -m backend.diagnostics --check-db
 python -m backend.main
 ```
 
-On Windows, `.\start_backend.ps1` or `start_backend.bat` is also available after configuration. If a moved virtual environment cannot find its original interpreter, recreate it with an available Python and reinstall dependencies; do not commit machine-specific absolute paths.
+On Windows, `.\start_backend.ps1` and `.\start_backend.bat` use the project `.venv`. For diagnostics only, pass `-Check` or `--check` respectively. To include database connectivity, use `-CheckDatabase` or `--check-db`. Recreate the virtual environment if moving the project breaks its interpreter path.
 
-Open the [client](http://127.0.0.1:8000/client), [admin panel](http://127.0.0.1:8000/admin), or [interactive API docs](http://127.0.0.1:8000/docs). Accounts using the default administrator password must change it before accessing protected features.
+### Docker alternative
 
-Health check (process liveness, not a check that model calls work):
+After step 1, you can build the image directly. Set `MYSQL_HOST` to a database reachable from inside the container, such as a database service name on the same network or `host.docker.internal` where supported. Inside the container, `localhost` points to the container itself. The example uses Bash.
 
 ```bash
-curl http://127.0.0.1:8000/health
-# {"status":"healthy","service":"Performance Eval Agent","version":"1.0.0"}
+docker build -t performance-eval-agent .
+docker run -d --name performance-eval-agent --env-file .env -p 127.0.0.1:8000:8000 \
+  -v pea-uploads:/app/uploads -v pea-snapshots:/app/state_backups \
+  -v pea-templates:/app/templates -v pea-exports:/app/backend/exports \
+  -v pea-avatars:/app/frontend/avatars performance-eval-agent
 ```
 
-### Pages
+The container runs as `appuser` and needs write access to the mounted directories. The entrypoint checks configuration and waits for MySQL with a retry limit. It checks Redis only if `REDIS_URL` is explicitly set. The image listens on port `8000` and probes `/ready`. The review environment did not support a Docker build or a running-container check.
 
-| Page | Path | Notes |
-|------|------|-------|
-| Landing | `/` | Product overview and entry points |
-| Login / register | `/login` | Supports staying signed in |
-| Client workspace | `/client` | Evaluations, assistant, reports, questionnaires, settings |
-| Admin | `/admin` | Users, models, prompts, knowledge base, monitoring, audit |
-| Standalone workflow | `/workflow` | Minimal workflow page |
-| Report editor | `/report?session=<id>` | Preview and edit in place |
-| Questionnaire | `/questionnaire?session=<id>` | Standalone form |
+### 3. Verify the service and sign in
 
----
-
-## Configuration
-
-The full list lives in [`.env.example`](./.env.example); the important ones:
-
-| Variable | Meaning | Default |
-|---|---|---|
-| `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_USER` / `MYSQL_PASSWORD` / `MYSQL_DATABASE` | Database connection | `localhost` / `3306` / `root` / — / `ai_grade_db` |
-| `JWT_SECRET_KEY` | Token signing key, **must change in production** | placeholder |
-| `SECRET_ENCRYPTION_KEY` | Encrypts third-party keys saved in admin; empty means plaintext storage | empty |
-| `ACCESS_TOKEN_EXPIRE_MINUTES` / `REFRESH_TOKEN_EXPIRE_DAYS` | Token policy | `1440` / `30` |
-| `DASHSCOPE_API_KEY` / `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` | LLM keys (at least one) | — |
-| `DEFAULT_MODEL` | Model used when none is chosen | `deepseek-chat` |
-| `TEMPERATURE` / `TOP_P` / `MAX_TOKENS` | Generation parameters | `0.7` / `0.9` / `4000` |
-| `ALLOWED_ORIGINS` | CORS allow-list (comma separated) | `localhost:3000,5173,8000` |
-
-> The model list only shows providers with a **valid configured key**; `your_*` placeholders
-> are filtered out. An empty model list almost always means the key is not filled in.
-
----
-
-## Project layout
-
-<details>
-<summary>Expand the tree</summary>
-
-```
-performance-eval-agent/
-├── backend/
-│   ├── agents/
-│   │   ├── performance_agent.py      # 15-node workflow (LangGraph)
-│   │   ├── states/performance_state.py
-│   │   ├── tools/
-│   │   │   ├── structured_output.py   # shape check + one repair + shrink gate
-│   │   │   ├── content_indexer.py     # content index
-│   │   │   ├── score_validator.py     # four-axis validation
-│   │   │   └── export_service.py      # Word / PDF export
-│   │   └── prompts/                   # DB first, built-in fallback
-│   ├── routes/                        # agent / auth / client / admin + questionnaire / scoring / report / export
-│   ├── services/
-│   │   ├── evidence_anchor.py         # six citation-anchor classes
-│   │   ├── retrieval.py               # BM25 + Chinese bigrams
-│   │   ├── doc_coverage.py            # long-document coverage
-│   │   ├── consistency.py             # cross-step consistency
-│   │   ├── progress_bus.py            # in-process progress bus
-│   │   └── export_cache.py            # export idempotency cache
-│   ├── middleware/                    # auth / request_id / rate limit
-│   ├── models/  utils/  config.py  database.py  main.py
-├── frontend/                          # no build: plain HTML/CSS/JS
-│   ├── shared/                        # config / api / store / ui / workflow-controller / workflow-steps
-│   ├── client/  admin/  workflow/  report/  questionnaire/  login/
-├── tests/                             # pytest + node:test (counts below)
-│   └── rag_eval/                      # retrieval baseline (corpus + samples + threshold)
-├── docs/
-│   ├── API.md                         # full API reference (Chinese)
-│   └── assets/workflow.svg            # the animated diagram above
-├── Dockerfile  docker-entrypoint.sh
-├── requirements.txt  requirements-dev.txt  start_backend.bat  start_backend.ps1
-└── wf_e2e.py  frontend_e2e_check.py    # end-to-end verification scripts
+```bash
+curl -fsS http://127.0.0.1:8000/health
+curl -fsS http://127.0.0.1:8000/ready
 ```
 
-</details>
+`/health` reports `status=healthy` for a live process. Once startup completes and the database responds, `/ready` reports `status=ready`. Otherwise the readiness check returns 503. Neither probe calls a model.
 
----
+Register a regular account on the [login page](http://127.0.0.1:8000/login) and open the [client](http://127.0.0.1:8000/client). Startup checks for an administrator account. Obtain initial credentials privately from the deployment owner and change the password at first sign-in to the [admin panel](http://127.0.0.1:8000/admin). API clients should replace both access and refresh tokens after a password change.
+
+Standalone pages include `/workflow`, `/report?session=<id>` and `/questionnaire?session=<id>&version=<version>`. Counting method and path pairs, this version of OpenAPI lists 166 `/api/` operations and two health probes, 168 in total. The [interactive docs](http://127.0.0.1:8000/docs) show request schemas. The [API reference](./docs/API.md) covers permissions, errors and streaming.
+
+## Deployment and retention
+
+- **Run one instance with one worker.** LangGraph's `MemorySaver`, workflow progress, approval interrupts, locks and the SSE replay buffer live in the same process. The Redis connectivity check does not change this. Resolve running, paused and pending approval tasks before shutdown. After a restart, saved text and reports remain readable. Database and JSON snapshots cannot resume an unfinished graph.
+- **Configure the reverse proxy for streaming.** For Nginx, set `proxy_buffering off` and a generous `proxy_read_timeout`. The service sends `X-Accel-Buffering: no`. Set `NO_PROXY=127.0.0.1,localhost` for local calls if you use an HTTP proxy.
+- **Check the schema on upgrade.** At startup `init_db()` creates missing tables, then applies [column patches](./backend/utils/schema_patches.py). This upgrade adds `questionnaire_submissions`, `ai_chat_turns` and three nullable columns to `questionnaire_answers`. It also adds `must_change_password` and `token_version` to older user tables if missing. Check types and indexes separately for existing objects.
+- **Back up related data together.** Include MySQL, `state_backups/`, `uploads/`, `backend/exports/`, `templates/indicator_templates.json` and `frontend/avatars/`. Add `CHROMA_DB_PATH` if you use a persistent vector store. Rehearse recovery with the [migration guide](./docs/optimization/migration.md) before upgrading.
+- **Review retention.** At 03:00 server time the scheduler checks for stalled workflows, then applies a default 90-day retention period to eligible completed or failed projects and old uploads. Active work, file references and recent answers or chats affect eligibility. Before manual cleanup, preview with `GET /api/admin/cleanup/preview` and submit the returned `plan_id`. Refresh the preview after HTTP 409.
 
 ## Tests
 
-As of **2026-11-13**, the local regression run passed **906 Python tests and 71 JavaScript tests**. Separate gstack browse checks replayed SSE and passed 16 interactions at each of 1440×1000 and 1024×768. These browser checks did not call a real model and are not a real-model end-to-end acceptance run. See the [verification log](./progress.md).
+[GitHub Actions](./.github/workflows/ci.yml) runs on pushes to `main`, pull requests and manual dispatch. Reproduce the checks in a **disposable clean copy with a separate virtual environment**. Remove inherited service credentials and keep `.env`, business data, uploaded files and snapshots out of the copy. [requirements-dev.txt](./requirements-dev.txt) pins the test dependencies and omits some inference and vector database packages.
 
-### CI and local regression
-
-[GitHub Actions](./.github/workflows/ci.yml) uses Python 3.13, Node.js 22 and pinned `requirements-dev.txt`. Tests use isolated SQLite fixtures, without starting MySQL, a server or a model:
+Activate the test environment, then run these commands in Bash. The [contribution guide](./CONTRIBUTING.md#开发环境) includes the PowerShell equivalent.
 
 ```bash
+export MYSQL_HOST=127.0.0.1 MYSQL_PORT=1 PYTHON_DOTENV_DISABLED=1
+export LANGCHAIN_TRACING_V2=false HF_HUB_OFFLINE=1 PYTHONUTF8=1 PYTHONIOENCODING=utf-8
 python -m pip install -r requirements-dev.txt
 python -m compileall -q backend
 python -m pytest tests -q --ignore=tests/rag_eval
-node --test tests/test_*.cjs
-```
-
-As in CI, set `MYSQL_HOST=127.0.0.1` and `MYSQL_PORT=1` in the test environment to avoid reaching a real database. `requirements-dev.txt` excludes heavy inference dependencies such as torch and transformers; use `requirements.txt` for the application and optional retrieval features.
-
-Frontend checks include static DOM wiring in `tests/test_frontend_contract.py`, script/state regressions in `tests/test_client_modules.cjs`, and browser interaction checks. Static contracts do not validate layout or scrolling.
-
-### Manual integration and retrieval checks
-
-Start the service on port 8000 for the service scripts below. Some need real MySQL and valid model credentials and will consume tokens:
-
-```bash
-python test_all_apis.py
-python frontend_e2e_check.py
-python wf_e2e.py
-python verify_coverage_live.py
-
-# Retrieval baseline: no running server or model calls
 python -m tests.rag_eval.run --check
+python -m tests.chat_eval.run --control --check
+node --test tests/test_*.cjs
+python tests/run_isolated_smoke.py --http-provider
 ```
 
-Manual questionnaire/workflow browser probes live in `tests/_probe_*.py`; see their browser and login prerequisites. Mutation scripts, `tests/_mutate_*.py`, rewrite source files in place. Run them one at a time in a clean worktree, check `git status --short` afterwards, and do not run them alongside active development edits.
+- Project retrieval and chat context checks use separate fixed datasets. The checked-in [retrieval baseline](./tests/rag_eval/baseline.json) sets regression thresholds of **0.5517** for Recall@3 and **0.4828** for MRR. The [chat check](./tests/chat_eval/baseline.json) also runs a control with retrieval disabled.
+- The [isolated smoke runner](./tests/run_isolated_smoke.py) uses temporary SQLite and an in-process synthetic model by default. With `--http-provider` the actual SDK calls a synthetic service on loopback. Pass `--mysql-binary` followed by the path to `mysqld` to create a separate temporary MySQL instance. Both model paths were checked on both databases. External providers were unavailable for verification. Actual output quality, costs and latency still need separate evaluation. HTTP checks of page resources cannot verify browser layout, scrolling or interactions.
+- The `tests/_mutate_*.py` scripts modify files in place. Run each one separately in a fresh disposable copy. Directly running the root API and workflow probes against a configured server can write data and incur provider charges. Prefer the isolated runner. Keep temporary accounts and generated content out of commits.
 
-The checked-in [retrieval baseline](./tests/rag_eval/baseline.json), recorded on 2026-11-12, is Recall@3 = **0.5517**, MRR = **0.4828**, precision = **0.2529** (7 documents, 271 chunks, 9,925 characters, 29 samples). These are fixed-corpus results, not an accuracy guarantee for arbitrary materials.
+See the [workflow evaluation](./docs/optimization/ai-evaluation.md) and [engineering review](./docs/optimization/README.md) for current methods and limitations. The [earlier verification log](./progress.md) records historical runs.
 
-> With an HTTP proxy configured, use `NO_PROXY=127.0.0.1,localhost` for local service calls.
+## Project layout
 
----
-
-## Deployment notes
-
-- **Single worker.** The progress bus and the checkpointer are in-process; `uvicorn --workers N`
-  splits the state. Replace `progress_bus` and `MemorySaver` before going above one.
-- **Reverse proxy.** SSE needs `proxy_buffering off;` and a long `proxy_read_timeout`; the
-  server already sends `X-Accel-Buffering: no`.
-- **Data retention.** Uploads are kept 90 days and cleaned at 03:00 daily; the admin page can
-  preview and trigger the cleanup.
-- **Backups.** Back up MySQL, `state_backups/*.json`, and retained uploads together.
-  Disk projections contain workflow state needed to restore historical reports.
-
----
+| Directory | Contents |
+| --- | --- |
+| [backend/agents/](./backend/agents/) | Workflow graph, state, prompts, parsing and export tools |
+| [backend/routes/](./backend/routes/), [backend/services/](./backend/services/) | HTTP APIs, retrieval, evidence checks, scoring, reports, questionnaires, chat and progress streaming |
+| [backend/models/](./backend/models/), [backend/middleware/](./backend/middleware/) | Database models, authentication, request IDs and rate limiting |
+| [frontend/](./frontend/) | Client, admin interface, standalone pages and shared scripts |
+| [tests/](./tests/), [docs/](./docs/) | Automated checks, baselines, isolated runner, API and verification records |
 
 ## Roadmap
 
-- [ ] Chunked map-reduce for genuinely complete coverage of very long documents
-- [ ] Redis pub/sub + pluggable checkpointer: multiple workers and real resume
-- [x] Step 9/10 `critique-revise`, model-candidate comparison and adoption
-- [ ] A hard gate on `issue_id → suggestion_ids` coverage
-- [ ] `/metrics` and structured logging
-- [x] CI: Python syntax checks, pytest, node:test and pinned test dependencies
-- [ ] Add lint to the existing CI
-
----
+Priorities include better coverage of long documents, validating the links between issues and recommendations, shared checkpoints and progress across workers, operational metrics and CI linting.
 
 ## Contributing
 
-Issues and PRs are welcome. Read [CONTRIBUTING.md](./CONTRIBUTING.md) first; participating means
-agreeing to the [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md).
-
-Please do not open a public issue for a security problem — report it as described in
-[SECURITY.md](./SECURITY.md).
+Issues and PRs are welcome. Please read the [contribution guide](./CONTRIBUTING.md) and [code of conduct](./CODE_OF_CONDUCT.md). Report vulnerabilities privately through the [security policy](./SECURITY.md).
 
 ## License
 

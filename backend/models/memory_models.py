@@ -4,7 +4,7 @@
 """
 from sqlalchemy import Column, Integer, String, Text, DateTime, Float, Boolean, ForeignKey, Index
 from sqlalchemy.orm import relationship
-from datetime import datetime
+from backend.utils.time_utils import utcnow
 from backend.database import Base
 
 
@@ -15,8 +15,8 @@ class UserSession(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     session_id = Column(String(100), unique=True, nullable=False, index=True)
     user_id = Column(String(100), nullable=True, index=True)  # 可选的用户ID
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
     is_active = Column(Boolean, default=True)
     
     # 关系
@@ -39,7 +39,7 @@ class ShortTermMemory(Base):
     role = Column(String(20), nullable=False)  # 'user' 或 'assistant'
     content = Column(Text, nullable=False)
     tokens = Column(Integer, default=0)  # token数量
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     
     # 关系
     session = relationship("UserSession", back_populates="short_term_memories")
@@ -68,8 +68,8 @@ class LongTermMemory(Base):
     importance_score = Column(Float, default=0.5)  # 重要性评分 0-1
     access_count = Column(Integer, default=0)  # 访问次数
     last_accessed_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
     is_active = Column(Boolean, default=True)
     
     # 关系
@@ -99,7 +99,7 @@ class ConversationSummary(Base):
     start_message_id = Column(Integer, nullable=True)  # 总结覆盖的起始消息ID
     end_message_id = Column(Integer, nullable=True)  # 总结覆盖的结束消息ID
     tokens_saved = Column(Integer, default=0)  # 节省的token数
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     
     # 关系
     session = relationship("UserSession")

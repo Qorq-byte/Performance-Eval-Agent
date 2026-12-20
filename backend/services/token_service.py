@@ -4,6 +4,7 @@ Token消耗记录服务
 """
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from loguru import logger
 
@@ -19,6 +20,8 @@ def record_token_usage(
     project_id: Optional[int] = None,
     step_number: Optional[int] = None,
     cost: float = 0.0,
+    *,
+    commit: bool = True,
 ) -> int:
     """
     记录一次LLM调用的token消耗
@@ -34,6 +37,7 @@ def record_token_usage(
         project_id: 项目ID
         step_number: 当前步骤号
         cost: 成本(元)
+        commit: 默认自行提交。与聊天消息等业务数据共用事务时为 False，失败由调用方回滚。
     
     Returns:
         TokenUsage记录的ID
@@ -57,34 +61,58 @@ def record_token_usage(
         db.add(record)
         db.flush()  # 获取ID但不提交
         
-        # 2. 更新用户的累计token消耗
+        # 数据库内原子递增，避免两个并发模型调用读取同一个旧值。
         if total_tokens > 0:
-            user = db.query(User).filter(User.id == user_id).first()
-            if user:
-                user.tokens_used = (user.tokens_used or 0) + total_tokens
-        
-        # 3. 更新WorkflowSession的token统计
-        if session_id:
-            from backend.models.user_models import WorkflowSession
-            ws = db.query(WorkflowSession).filter(
-                WorkflowSession.session_id == session_id
-            ).first()
-            if ws:
-                ws.token_used = (ws.token_used or 0) + total_tokens
-        
-        db.commit()
+            db.query(User).filter(User.id == user_id).update({
+                User.tokens_used: func.coalesce(User.tokens_used, 0) + total_tokens,
+            }, synchronize_session=False)
+            if session_id:
+                from backend.models.user_models import WorkflowSession
+                db.query(WorkflowSession).filter(
+                    WorkflowSession.session_id == session_id,
+                    WorkflowSession.user_id == user_id,
+                ).update({
+                    WorkflowSession.token_used: func.coalesce(WorkflowSession.token_used, 0) + total_tokens,
+                }, synchronize_session=False)
+
+        record_id = record.id
+        if commit:
+            db.commit()
         logger.debug(
             f"Token记录: user={user_id}, model={model_name}, "
             f"prompt={prompt_tokens}, completion={completion_tokens}, total={total_tokens}"
         )
-        return record.id
+        return record_id
         
     except Exception as e:
-        logger.error("记录token消耗失败: {}", str(e))
+        if not commit:
+            raise
+        logger.error("记录token消耗失败 ({})", type(e).__name__)
         try:
             db.rollback()
         except Exception:
             pass
+        return -1
+
+
+def record_workflow_usage(session_id: str, model_name: str, step_number: int, response: Any) -> int:
+    """以项目实际所有者、实际执行模型记账，不为无用量信息的响应虚构消费。"""
+    from backend.database import SessionLocal
+    from backend.models.user_models import WorkflowSession
+
+    usage = extract_token_usage_from_response(response)
+    if not usage.get("total_tokens"):
+        return 0
+    try:
+        with SessionLocal() as db:
+            uid = db.query(WorkflowSession.user_id).filter_by(session_id=session_id).scalar()
+            if uid is None:
+                return 0
+            return record_token_usage(
+                db, uid, model_name, session_id=session_id, step_number=step_number, **usage,
+            )
+    except Exception as exc:
+        logger.warning("工作流用量记录失败 ({})", type(exc).__name__)
         return -1
 
 
@@ -136,6 +164,18 @@ def extract_token_usage_from_response(response: Any) -> Dict[str, int]:
     return result
 
 
+def local_usage_date(db: Session, column):
+    """时间戳存为 UTC，两个数据库均按北京时间归入自然日。"""
+    from sqlalchemy import text
+
+    dialect = db.get_bind().dialect.name
+    if dialect == "mysql":
+        return func.date(func.date_add(column, text("INTERVAL 8 HOUR")))
+    if dialect == "sqlite":
+        return func.date(column, "+8 hours")
+    return func.date(column)
+
+
 def get_user_token_usage(
     db: Session,
     user_id: int,
@@ -153,26 +193,26 @@ def get_user_token_usage(
         统计结果字典
     """
     from backend.models.user_models import User, TokenUsage
-    from sqlalchemy import func, text
+    from backend.utils.time_utils import local_day_start_utc
     
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         return {"total_tokens": 0, "daily_usage": [], "by_model": []}
     
-    # 每日使用统计
+    day = local_usage_date(db, TokenUsage.created_at)
     daily = (
         db.query(
-            func.date(TokenUsage.created_at).label('date'),
+            day.label('date'),
             func.sum(TokenUsage.total_tokens).label('tokens'),
             func.count(TokenUsage.id).label('calls'),
         )
         .filter(
             TokenUsage.user_id == user_id,
-            TokenUsage.created_at >= text("DATE_SUB(NOW(), INTERVAL :days DAY)")
+            TokenUsage.created_at >= local_day_start_utc(days_ago=max(0, days - 1)),
+            TokenUsage.created_at < local_day_start_utc(days_ago=-1),
         )
-        .params(days=days)
-        .group_by(func.date(TokenUsage.created_at))
-        .order_by(func.date(TokenUsage.created_at).desc())
+        .group_by(day)
+        .order_by(day.desc())
         .all()
     )
     

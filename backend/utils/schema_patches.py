@@ -15,6 +15,12 @@ from sqlalchemy.engine import Engine
 
 
 def _column_exists(conn, table: str, column: str) -> bool:
+    if conn.dialect.name == "sqlite":
+        # 只查询列名，避免将旧表中的 MySQL 类型反射为 SQLite 类型。
+        return conn.execute(
+            text("SELECT 1 FROM pragma_table_info(:t) WHERE name = :c"),
+            {"t": table, "c": column},
+        ).scalar() is not None
     row = conn.execute(
         text(
             "SELECT COUNT(*) FROM information_schema.COLUMNS "
@@ -34,11 +40,14 @@ def ensure_column(conn, table: str, column: str, ddl: str) -> bool:
     return True
 
 
-#: 每项 (表, 列, 列定义)。列定义里的 DEFAULT 不能省 —— 老行要有确定值。
+#: 每项 (表, 列, 列定义)。旧答卷保留 NULL，避免错误归入新版问卷。
 COLUMN_PATCHES = [
     ("users", "must_change_password", "`must_change_password` TINYINT(1) NOT NULL DEFAULT 0"),
     # 改密后让旧 JWT 立即失效（批次 25）。老行默认 0，正好等于老 token 里缺省的 ver
     ("users", "token_version", "`token_version` INT NOT NULL DEFAULT 0"),
+    ("questionnaire_answers", "questionnaire_version", "`questionnaire_version` VARCHAR(64) NULL"),
+    ("questionnaire_answers", "submission_id", "`submission_id` VARCHAR(64) NULL"),
+    ("questionnaire_answers", "selected_option_indices", "`selected_option_indices` TEXT NULL"),
 ]
 
 
@@ -51,8 +60,11 @@ def apply_schema_patches(engine: Engine) -> list[str]:
                 if ensure_column(conn, table, column, ddl):
                     applied.append(f"{table}.{column}")
             except Exception as exc:
-                # 单个补丁失败不该拦住启动；但必须留痕，否则后面会报 Unknown column 更难查
-                logger.error(f"schema 补丁失败 {table}.{column}: {exc}")
+                # 多实例并发启动可能都观察到缺列。仅当另一实例已经完成时可继续。
+                if _column_exists(conn, table, column):
+                    continue
+                logger.error("数据库列更新失败 {}.{} ({})", table, column, type(exc).__name__)
+                raise RuntimeError(f"数据库结构未就绪，请检查 {table}.{column} 的迁移权限") from exc
     if applied:
         logger.info(f"schema 补丁完成：{', '.join(applied)}")
     return applied

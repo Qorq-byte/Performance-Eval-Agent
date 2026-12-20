@@ -1,7 +1,8 @@
-from sqlalchemy import Column, Integer, String, Text, DateTime, Float, Boolean, Enum as SAEnum, ForeignKey, Index
+from sqlalchemy import Column, Integer, String, Text, DateTime, Float, Boolean, Enum as SAEnum, ForeignKey, Index, UniqueConstraint, JSON
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.orm import relationship
-from datetime import datetime
+from datetime import timedelta
+from backend.utils.time_utils import utcnow
 from backend.database import Base
 import enum
 
@@ -29,8 +30,8 @@ class User(Base):
     # server_default 让已存在的表通过 ALTER TABLE 加列时老行默认为 0（批次 25）
     token_version = Column(Integer, default=0, nullable=False, server_default="0")
     last_login_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     projects = relationship("Project", back_populates="user", cascade="all, delete-orphan")
     token_records = relationship("TokenUsage", back_populates="user", cascade="all, delete-orphan")
@@ -49,8 +50,8 @@ class Project(Base):
     status = Column(String(20), default="进行中")
     current_step = Column(Integer, default=0)
     description = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
     expires_at = Column(DateTime, nullable=True)
 
     user = relationship("User", back_populates="projects")
@@ -73,8 +74,8 @@ class Report(Base):
     model_used = Column(String(100), nullable=True)
     version = Column(Integer, default=1)
     is_final = Column(Boolean, default=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     project = relationship("Project", back_populates="reports")
 
@@ -93,7 +94,7 @@ class ProjectFile(Base):
     file_path = Column(String(500), nullable=False)
     file_size = Column(Integer, default=0)
     upload_type = Column(String(20), default="通用")
-    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    created_at = Column(DateTime, default=utcnow, index=True)
     expires_at = Column(DateTime, nullable=True)
 
     project = relationship("Project", back_populates="files")
@@ -115,7 +116,7 @@ class TokenUsage(Base):
     completion_tokens = Column(Integer, default=0)
     total_tokens = Column(Integer, default=0)
     cost = Column(Float, default=0.0)
-    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    created_at = Column(DateTime, default=utcnow, index=True)
 
     user = relationship("User", back_populates="token_records")
 
@@ -136,8 +137,8 @@ class ModelConfig(Base):
     supports_vision = Column(Boolean, default=False)
     supports_file = Column(Boolean, default=False)
     sort_order = Column(Integer, default=0)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     def __repr__(self):
         return f"<ModelConfig(id={self.id}, name={self.model_name}, platform={self.platform})>"
@@ -159,8 +160,8 @@ class PromptTemplate(Base):
     version = Column(Integer, default=1)
     modified_by = Column(Integer, nullable=True)
     change_log = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     def __repr__(self):
         extra = ""
@@ -189,7 +190,7 @@ class PromptVersion(Base):
     prompt_content = Column(MEDIUMTEXT, nullable=True)
     change_log = Column(Text, nullable=True)
     modified_by = Column(Integer, nullable=True)  # 操作者 user_id
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     def __repr__(self):
         return f"<PromptVersion(prompt={self.prompt_id}, v={self.version})>"
@@ -206,11 +207,30 @@ class KnowledgeBase(Base):
     indicator_level = Column(Integer, nullable=True)
     parent_indicator = Column(String(200), nullable=True)  # 关联到具体上级指标
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     def __repr__(self):
         return f"<KnowledgeBase(id={self.id}, name={self.name})>"
+
+
+class QuestionnaireSubmission(Base):
+    """每次提交一行。匿名访客按请求批次去重，登录用户按账号和问卷版本去重。"""
+    __tablename__ = "questionnaire_submissions"
+    __table_args__ = (
+        UniqueConstraint("session_id", "questionnaire_version", "submission_id", name="uq_questionnaire_batch"),
+        UniqueConstraint("session_id", "questionnaire_version", "respondent_user_id", name="uq_questionnaire_user"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    session_id = Column(String(100), nullable=False)
+    questionnaire_version = Column(String(64), nullable=False)
+    submission_id = Column(String(64), nullable=False)
+    respondent_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    payload_hash = Column(String(64), nullable=False)
+    answer_count = Column(Integer, nullable=False)
+    submitted_at = Column(DateTime, default=utcnow, nullable=False)
+
 
 class QuestionnaireAnswer(Base):
     """
@@ -222,6 +242,10 @@ class QuestionnaireAnswer(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     session_id = Column(String(100), nullable=False, index=True)
     question_id = Column(String(100), nullable=False)
+    # 旧答卷没有可靠的版本与批次，保持空值，禁止按时间猜测归属。
+    questionnaire_version = Column(String(64), nullable=True)
+    submission_id = Column(String(64), nullable=True)
+    selected_option_indices = Column(Text, nullable=True)  # 多选题的 JSON 序号数组，从 0 开始。
     question_text = Column(Text, nullable=True)
     question_type = Column(String(20), nullable=False, default="likert")
     related_indicator_id = Column(String(100), nullable=True)
@@ -230,7 +254,7 @@ class QuestionnaireAnswer(Base):
     selected_level_index = Column(Integer, nullable=True)
     text_answer = Column(Text, nullable=True)
     submitter_ip = Column(String(50), nullable=True)
-    submitted_at = Column(DateTime, default=datetime.utcnow, index=True)
+    submitted_at = Column(DateTime, default=utcnow, index=True)
 
     def __repr__(self):
         return f"<QuestionnaireAnswer(id={self.id}, question={self.question_id}, type={self.question_type})>"
@@ -260,8 +284,8 @@ class WorkflowSession(Base):
     errors = Column(Text, nullable=True)  # JSON: [...]
     warnings = Column(Text, nullable=True)  # JSON: [...]
     token_used = Column(Integer, default=0)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
     completed_at = Column(DateTime, nullable=True, index=True)
 
     def __repr__(self):
@@ -283,7 +307,7 @@ class OperationLog(Base):
     resource_id = Column(String(100), nullable=True)
     detail = Column(Text, nullable=True)
     ip_address = Column(String(50), nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    created_at = Column(DateTime, default=utcnow, index=True)
 
     def __repr__(self):
         return f"<OperationLog(id={self.id}, user={self.username}, action={self.action})>"
@@ -296,11 +320,12 @@ class AiConversation(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     title = Column(String(200), nullable=False, default="新对话")
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     user = relationship("User", backref="ai_conversations")
-    messages = relationship("AiMessage", back_populates="conversation", cascade="all, delete-orphan", order_by="AiMessage.created_at")
+    messages = relationship("AiMessage", back_populates="conversation", cascade="all, delete-orphan",
+                            order_by="(AiMessage.created_at, AiMessage.id)")
 
     def __repr__(self):
         return f"<AiConversation(id={self.id}, title={self.title})>"
@@ -314,12 +339,45 @@ class AiMessage(Base):
     conversation_id = Column(Integer, ForeignKey("ai_conversations.id"), nullable=False, index=True)
     role = Column(String(20), nullable=False)  # user / assistant
     content = Column(Text, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     conversation = relationship("AiConversation", back_populates="messages")
 
     def __repr__(self):
         return f"<AiMessage(id={self.id}, role={self.role})>"
+
+
+class AiChatTurn(Base):
+    """每轮的来源、幂等标识和消息对。独立新表，升级不改写旧对话或猜测旧消息的来源。"""
+    __tablename__ = "ai_chat_turns"
+    # 超时或取消会主动释放。仅用于恢复进程意外退出遗留的请求。
+    reservation_ttl = timedelta(hours=1)
+    __table_args__ = (
+        UniqueConstraint("user_id", "request_id", name="uq_chat_user_request"),
+        Index("ix_chat_history", "conversation_id", "source_key", "assistant_message_id"),
+    )
+
+    id = Column(String(32), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    request_id = Column(String(64), nullable=False)
+    fingerprint = Column(String(64), nullable=False)
+    conversation_id = Column(Integer, ForeignKey("ai_conversations.id", ondelete="CASCADE"), index=True)
+    # 同一对话串行生成，成功时置空。MySQL 和 SQLite 都允许多个 NULL。
+    active_conversation_id = Column(Integer, unique=True)
+    user_message_id = Column(Integer)
+    assistant_message_id = Column(Integer)
+    source_key = Column(String(64), nullable=False)
+    workflow_session_id = Column(String(100), index=True)
+    project_name = Column(String(200))
+    file_paths = Column(JSON(none_as_null=True))
+    model_name = Column(String(100), nullable=False)
+    citations = Column(JSON)
+    usage = Column(JSON)
+    created_at = Column(DateTime, nullable=False, default=utcnow)
+
+    @classmethod
+    def retained_at(cls, now):
+        return cls.assistant_message_id.isnot(None) | (cls.created_at >= now - cls.reservation_ttl)
 
 
 class Notification(Base):
@@ -332,7 +390,7 @@ class Notification(Base):
     content = Column(Text, nullable=False)
     is_read = Column(Boolean, default=False, index=True)
     sender_id = Column(Integer, nullable=True)  # 发送者（管理员）ID
-    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    created_at = Column(DateTime, default=utcnow, index=True)
 
     user = relationship("User", backref="notifications")
 
@@ -355,8 +413,8 @@ class ReportModuleSequence(Base):
     sort_order = Column(Integer, default=0)                         # 排序
     is_visible = Column(Boolean, default=True)                      # 是否可见
     client_editable = Column(Boolean, default=True)                 # 客户端是否可调序（仅序，不可改名）
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     def __repr__(self):
         return f"<ReportModuleSequence(id={self.id}, step={self.step_number}, key={self.module_key})>"

@@ -2,7 +2,7 @@
 
 背景
 ----
-模型层所有时间列都是 `default=datetime.utcnow` —— 存进 MySQL `DATETIME` 的是
+模型层以 `default=utcnow` 写入 MySQL `DATETIME`，存储的是
 **不带时区的 UTC**。但序列化时直接 `dt.isoformat()` 出来的字符串形如
 `2026-11-13T11:00:00`，没有时区后缀。浏览器 `new Date()` 按 ES 规范会把
 「无偏移的 date-time」当成**本地时间**解析，于是管理端每个时间都比真实时间早 8 小时，

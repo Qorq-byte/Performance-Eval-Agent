@@ -230,7 +230,7 @@ def test_stream_emits_deltas_then_done_and_persists(api):
     assert roles == ["user", "assistant"]
 
 
-def test_stream_reports_an_error_frame_without_persisting_a_reply(api):
+def test_stream_reports_an_error_frame_without_persisting_a_partial_turn(api):
     client, headers, factory, monkeypatch = api
     owner = _FakeOwner(error=RuntimeError("rate limit exceeded"))
     monkeypatch.setattr(client_routes, "_get_openai_client", lambda model=None: _fake_client(owner))
@@ -241,7 +241,8 @@ def test_stream_reports_an_error_frame_without_persisting_a_reply(api):
     assert "event: error" in resp.text
     with factory() as db:
         roles = [m.role for m in db.query(AiMessage).all()]
-    assert roles == ["user"]
+        assert db.query(AiConversation).count() == 0
+    assert roles == []
 
 
 # ─── 批次 39：章节级引用（按问题检索正文片段） ───
@@ -289,13 +290,14 @@ def test_context_includes_the_matched_chapter_and_a_locatable_reference():
 
 
 def test_snippets_are_capped_in_count_and_length():
+    # 用不同段落证明上限确实生效。只重复同一行会被内容去重提前截掉。
     values = {"step_results": {
-        7: {"content": "\n".join(f"第{i}段：" + "扣分说明" * 200 for i in range(20))},
+        i: {"content": f"第{i}项扣分说明：" + f"材料{i}" * 100} for i in range(1, 13)
     }}
 
     snippets = chat_context.retrieve_chapter_snippets(values, "扣分", limit=3, max_chars=200)
 
-    assert len(snippets) <= 3
+    assert len(snippets) == 3
     assert all(len(item["text"]) <= 200 for item in snippets)
 
 
@@ -326,6 +328,23 @@ def test_chat_passes_the_user_question_to_retrieval(api):
 
 # ─── 批次 45：报告正文也是检索源 ───
 
+@pytest.mark.parametrize("query", ["早上好", "给我讲一个寓言", "请总结这首小诗", ""])
+def test_unrelated_request_does_not_get_a_report_opening(query):
+    values = {"final_report": "交通经费核减 38 万元。"}
+    context = chat_context.build_report_context(values, query=query)
+    assert "【相关章节】" not in context["text"]
+    assert "交通经费核减" not in context["text"]
+    assert not any("chapter" in ref for ref in context["references"])
+
+
+@pytest.mark.parametrize("query", ["总结一下", "请概括主要情况", "提炼这份报告的要点"])
+def test_overview_without_keyword_match_quotes_current_report(query):
+    values = {"final_report": "  交通经费核减 38 万元。"}
+    context = chat_context.build_report_context(values, query=query)
+    assert "交通经费核减 38 万元" in context["text"]
+    assert any(ref["id"] == "R0" and ref["offset"] == 2 for ref in context["references"])
+
+
 def test_report_only_facts_are_retrievable():
     """「评价范围」写在组装后的报告里、步骤正文是空的 —— 检索必须能搜到报告。"""
     values = {
@@ -363,96 +382,6 @@ def test_report_and_step_corpus_do_not_duplicate_the_same_paragraph():
     assert all(not item["id"].startswith("S7") for item in snippets), snippets
     texts = ["".join(item["text"].split()) for item in snippets]
     assert len(texts) == len(set(texts)), texts
-
-
-# ─── 批次 45：报告正文也是检索源 ───
-
-def test_report_only_facts_are_retrievable():
-    """「评价范围」写在组装后的报告里、步骤正文是空的 —— 检索必须能搜到报告。"""
-    values = {
-        "project_name": "某某项目",
-        "final_report": (
-            "# 某某项目绩效评价报告\n\n"
-            "## 一、项目基本情况\n\n项目 2023 年立项，总投资 4860 万元。\n\n"
-            "## 四、评价范围\n\n评价范围覆盖 2024 年 1 月至 2025 年 6 月的全部支出。\n\n"
-            "## 五、建议\n\n建议纳入年初预算。"
-        ),
-        "step_results": {13: {"content": ""}},
-    }
-
-    snippets = chat_context.retrieve_chapter_snippets(values, "评价范围是什么")
-
-    assert snippets
-    assert "2024 年 1 月至 2025 年 6 月" in snippets[0]["text"]
-    assert snippets[0]["chapter"].endswith("评价范围")
-    assert snippets[0]["label"].startswith("报告·")
-    assert snippets[0]["offset"] > 0
-
-
-def test_report_and_step_corpus_do_not_duplicate_the_same_paragraph():
-    """报告由步骤正文拼成，同一段会同时出现在两个源里 —— 不能占两个名额。"""
-    text = "一、总体得分情况\n\n本项目综合得分 92 分。"
-    values = {
-        "final_report": f"## 四、指标得分及分析\n\n{text}",
-        "step_results": {7: {"content": text}},
-    }
-
-    snippets = chat_context.retrieve_chapter_snippets(values, "综合得分")
-
-    assert snippets
-    # 报告已有这一段，就不该再出现步骤 7 的同一份
-    assert all(not item["id"].startswith("S7") for item in snippets), snippets
-    texts = ["".join(item["text"].split()) for item in snippets]
-    assert len(texts) == len(set(texts)), texts
-
-
-# ─── 批次 48：同义词查询扩展 ───
-
-def _synonym_state():
-    return {
-        "project_name": "某某项目",
-        "final_report": (
-            "# 报告\n\n## 一、基本情况\n\n项目 2023 年立项。\n\n"
-            "## 二、评价工作开展情况\n\n采用资料审查、现场核查与问卷相结合的方式。"
-        ),
-        "step_results": {},
-    }
-
-
-def test_synonyms_let_method_match_way():
-    """问「方法」、正文写「方式」—— 这是 Q33 在真实评测里漏掉的那类。"""
-    values = _synonym_state()
-
-    snippets = chat_context.retrieve_chapter_snippets(values, "评价用了哪些方法？")
-
-    assert snippets
-    assert "资料审查" in snippets[0]["text"]
-
-
-def test_synonyms_work_in_the_reverse_direction():
-    values = _synonym_state()
-
-    snippets = chat_context.retrieve_chapter_snippets(values, "用了哪些手段？")
-
-    assert snippets
-    assert "资料审查" in snippets[0]["text"]
-
-
-def test_synonym_expansion_does_not_rewrite_the_snippet_text():
-    """扩展只作用于查询，展示给模型的原文必须一字不改。"""
-    values = _synonym_state()
-
-    snippet = chat_context.retrieve_chapter_snippets(values, "评价用了哪些方法？")[0]
-
-    assert "方式" in snippet["text"]
-    assert "方法" not in snippet["text"]
-
-
-def test_expand_query_keeps_the_original_and_adds_peers():
-    expanded = chat_context.expand_query("资金怎么安排")
-
-    assert expanded.startswith("资金怎么安排")
-    assert "经费" in expanded
 
 
 # ─── 批次 48：同义词查询扩展 ───

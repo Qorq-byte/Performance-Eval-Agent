@@ -7,38 +7,48 @@ import subprocess
 import sys
 from pathlib import Path
 
-PY = ".venv/Scripts/python.exe"
-TESTS = [PY, "-m", "pytest", "tests/test_chat_context.py", "-q", "-x", "--no-header",
+PY = sys.executable
+TESTS = [PY, "-m", "pytest", "tests/test_chat_context.py", "tests/test_chat_sessions.py", "-q", "-x", "--no-header",
          "-p", "no:cacheprovider"]
 
 SERVICE = "backend/services/chat_context.py"
 ROUTES = "backend/routes/client_routes.py"
+SESSIONS = "backend/services/chat_sessions.py"
 
 MUTATIONS = [
     ("上下文不列一致性问题（模型只能编）", SERVICE,
      "    if issues:",
      "    if False:"),
     ("上下文不封顶（整份报告塞进 system）", SERVICE,
-     '    return {"text": _clip("\\n".join(lines), MAX_CONTEXT_CHARS), "references": references}',
-     '    return {"text": "\\n".join(lines), "references": references}'),
+     '    text = _clip("\\n".join(lines), MAX_CONTEXT_CHARS)',
+     '    text = "\\n".join(lines)'),
     ("历史不按轮次截断", SERVICE,
      "    if max_turns > 0:\n        rest = rest[-max_turns:]",
      "    if False:\n        rest = rest[-max_turns:]"),
     ("按字符截断时把最后一条也丢（当前问题没了）", SERVICE,
      "    while len(rest) > 1 and size(system + rest) > max_chars:",
      "    while rest and size(system + rest) > max_chars:"),
-    ("忽略显式 workflow id（总是取最近一份）", ROUTES,
-     "    if req.workflow_session_id:",
-     "    if False:"),
-    ("非流式忘了注入上下文", ROUTES,
-     '            conversation_id, db, req.model, context_text=context["text"])',
-     '            conversation_id, db, req.model, context_text="")'),
+    ("忽略显式 workflow id（总是取最近一份）", SESSIONS,
+     "    if sid:\n        record = owned.filter_by(session_id=sid).first()",
+     "    if sid:\n        record = owned.first()"),
+    ("模型未收到上下文", SESSIONS,
+     '        prompt = BASE_PROMPT + ("\\n\\n" + text if text else "")',
+     '        prompt = BASE_PROMPT'),
     ("流式结束帧改名（前端收不到 done）", ROUTES,
-     '        yield _sse("done", {"conversation_id": conversation_id, "reply": reply,',
-     '        yield _sse("end", {"conversation_id": conversation_id, "reply": reply,'),
+     '            yield _sse("done", result)',
+     '            yield _sse("end", result)'),
     ("流式失败不告诉前端（只有半截回答）", ROUTES,
-     '            yield _sse("error", {"status": status, "detail": detail})\n            return',
+     '            yield _sse("error", {"status": status, "detail": detail})',
      "            return"),
+    ("切换项目后混入旧来源消息", SESSIONS,
+     "                 .filter_by(conversation_id=req.conversation_id, source_key=source_key)",
+     "                 .filter_by(conversation_id=req.conversation_id)"),
+    ("附件忽略归属", SESSIONS,
+     'not name.startswith(f"u{user_id}_") or re.search',
+     'False or re.search'),
+    ("重试无法识别已提交的请求", SESSIONS,
+     "    if existing:\n        return _replay(db, existing, fingerprint)",
+     "    if existing:\n        raise HTTPException(409, '重复请求')"),
 ]
 
 originals = {}
@@ -62,9 +72,9 @@ try:
             print(f"跳过  {name}   （变异体语法错误）")
             continue
         Path(path).write_text(mutated, encoding="utf-8")
-        result = subprocess.run(TESTS, capture_output=True, text=True)
+        result = subprocess.run(TESTS, capture_output=True, text=True, encoding="utf-8", errors="replace")
         line = [item for item in result.stdout.splitlines() if "passed" in item or "failed" in item]
-        caught = result.returncode != 0
+        caught = result.returncode == 1 and any(" failed" in summary for summary in line)
         print(f"{'抓住' if caught else '漏掉'}  {name}   {line[-1] if line else ''}")
         if not caught:
             failures.append(name)

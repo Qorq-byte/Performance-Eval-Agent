@@ -131,4 +131,4 @@ fix(scoring): 弱定位条目保留复核状态
 
 普通缺陷或功能建议通过 [Issues](https://github.com/Qorq-byte/Performance-Eval-Agent/issues) 提交。请附环境、最小合成示例、复现步骤、预期和实际现象。需要定位请求时可提供脱敏的 `X-Request-ID`。安全问题按[安全策略](./SECURITY.md)私下报告。
 
-有关模型结果的疑问，请先参阅[程序校验与人工复核](./README.zh-CN.md#程序校验与人工复核)或 [Automated checks and human review](./README.md#automated-checks-and-human-review)。
+有关模型结果的疑问，请先参阅[程序校验与人工复核](./docs/usage.zh-CN.md#程序校验与人工复核)或 [Automated checks and human review](./docs/usage.md#automated-checks-and-human-review)。

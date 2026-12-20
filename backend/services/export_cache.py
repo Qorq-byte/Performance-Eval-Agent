@@ -2,12 +2,8 @@
 导出幂等缓存
 同一用户对同一份内容、同一排版、同一种格式，在时间窗内只真正渲染一次。
 
-为什么需要它：
-  - 导出是重操作（Word 逐段落构造、PDF 走 reportlab 布局），前端连点两次按钮就会渲染两遍；
-  - 渲染结果文件名由「项目名 + 步骤」决定，重复渲染只会覆盖同一个文件，
-    用户看到的仍是 1 个文件，但 CPU/IO 白做，且并发覆盖时可能读到半个文件；
-  - 幂等键（用户 + 会话 + 目标 + 格式 + 排版指纹）让第二次起直接复用文件，
-    响应里带 reused=True，前端可以据此提示「已复用上次导出的文件」。
+渲染请求用固定数量的互斥锁合并。输出文件名独立于缓存，
+不同会话、内容或标题即使同时导出也不会覆盖现有下载。
 
 实现边界（诚实说明）：
   - 进程内内存字典，非分布式；多 worker 部署时每个 worker 各自一份，仍能挡住单 worker 的重复点击；
@@ -25,12 +21,18 @@ MAX_ENTRIES = 200
 # key -> {"path": str, "content_hash": str, "created_at": float, "hits": int}
 _entries: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
 _lock = threading.Lock()
+_render_locks = tuple(threading.Lock() for _ in range(64))
 _stats = {"hit": 0, "miss": 0, "expired": 0, "evicted": 0, "stored": 0}
+
+
+def render_lock(key: Tuple[Any, ...]) -> threading.Lock:
+    """只串行化同组渲染，查缓存的锁不跨越文件 I/O。"""
+    return _render_locks[hash(key) % len(_render_locks)]
 
 
 def content_fingerprint(content: str) -> str:
     """内容指纹：内容变了就必须重新渲染。"""
-    return hashlib.sha1((content or "").encode("utf-8")).hexdigest()
+    return hashlib.sha256((content or "").encode("utf-8")).hexdigest()
 
 
 def style_fingerprint(style) -> str:
@@ -47,7 +49,7 @@ def style_fingerprint(style) -> str:
         if isinstance(value, (tuple, list)):
             value = ",".join(str(v) for v in value)
         parts.append(f"{name}={value}")
-    return hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
 
 
 def cache_key(user_id: Any, session_id: str, target: str, fmt: str, style_hash: str) -> Tuple[Any, ...]:
@@ -101,6 +103,7 @@ def store(key: Tuple[Any, ...], content_hash: str, path: str,
             "hits": 0,
         }
         _stats["stored"] += 1
+        _prune_locked(now, ttl)
 
 
 def clear() -> None:

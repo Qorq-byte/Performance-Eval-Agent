@@ -3,19 +3,101 @@
 支持PDF和Word格式导出，经典排版和自定义排版模式
 """
 import os
-import io
 import re
 from typing import List, Dict, Any, Optional, Tuple
 from datetime import datetime
 from loguru import logger
 
 from docx import Document
-from docx.shared import Pt, Inches, Cm, RGBColor
+from docx.shared import Pt, Cm, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.enum.table import WD_TABLE_ALIGNMENT
-from docx.enum.section import WD_ORIENT
 from docx.oxml.ns import qn
 from docx.oxml import OxmlElement
+
+
+# 只处理成对的标记。乘式中的 2 * 3 * 4、A*B*C 和变量名中的下划线保留原样。
+_INLINE = re.compile(
+    r"`(?P<code>[^`\n]+)`"
+    r"|(?<![a-zA-Z0-9_*])(?P<strong>\*\*|__)(?=\S)(?P<bold>.+?)(?<!\s)(?P=strong)(?![a-zA-Z0-9_*])"
+    r"|(?<![\w*)])(?P<em>[*_])(?=[^\s*_])(?P<italic>[^*_\n]+?)(?<!\s)(?P=em)(?![\w*])"
+)
+
+
+def _inline_parts(text):
+    """共享行内解析。原始文本到达具体格式的渲染器后才进行转义。"""
+    start = 0
+    for match in _INLINE.finditer(text):
+        if match.start() > start:
+            yield "text", text[start:match.start()]
+        if match["bold"]:
+            yield "bold", match["bold"]
+        elif match["italic"]:
+            yield "italic", match["italic"]
+        else:
+            yield "code", match["code"]
+        start = match.end()
+    if start < len(text):
+        yield "text", text[start:]
+
+
+def _cells(line):
+    parts = re.split(r"(?<!\\)\|", line.strip())
+    if parts and not parts[0]:
+        parts.pop(0)
+    if parts and not parts[-1]:
+        parts.pop()
+    return [part.strip().replace(r"\|", "|") for part in parts]
+
+
+def _is_separator(cells):
+    return bool(cells) and all(re.fullmatch(r":?-+:?", cell) for cell in cells)
+
+
+def _table_data(lines):
+    rows = [_cells(line) for line in lines]
+    markers = rows.pop(1) if len(rows) > 1 and _is_separator(rows[1]) else []
+    # 不齐的表格也保留全部单元格，两个格式使用相同的列数。
+    columns = max(map(len, rows), default=0)
+    for row in rows:
+        row.extend([""] * (columns - len(row)))
+    alignments = [None] * columns
+    for i, marker in enumerate(markers[:columns]):
+        if marker.endswith(":"):
+            alignments[i] = "CENTER" if marker.startswith(":") else "RIGHT"
+        elif marker.startswith(":"):
+            alignments[i] = "LEFT"
+    return rows, alignments
+
+
+def _markdown_blocks(content):
+    """同时供 Word 和 PDF 使用，避免两条导出路径对同一段落作不同判断。"""
+    lines = [line.strip() for line in content.splitlines()]
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        if not line:
+            continue
+        if re.fullmatch(r"([-*_])(?:\s*\1){2,}", line):
+            yield "rule", None
+        elif heading := re.match(r"^(#{1,6})\s+(.+)", line):
+            yield "heading", (len(heading[1]), heading[2])
+        elif ("|" in line and i < len(lines) and "|" in lines[i]
+              and _is_separator(_cells(lines[i]))):
+            start = i - 1
+            i += 1
+            while i < len(lines) and "|" in lines[i]:
+                if line.startswith("|") and not lines[i].startswith("|"):
+                    break
+                i += 1
+            yield "table", lines[start:i]
+        elif bullet := re.match(r"^[-*+]\s+(.+)", line):
+            yield "bullet", bullet[1]
+        elif re.match(r"^\d+[.)]\s+", line):
+            yield "number", line
+        else:
+            yield "text", line
 
 
 class ExportStyle:
@@ -260,9 +342,7 @@ class ExportService:
         from reportlab.lib.units import cm
         from reportlab.lib import colors
         from reportlab.lib.styles import ParagraphStyle
-        from reportlab.platypus import (
-            SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak,
-        )
+        from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak, HRFlowable
 
         cls._register_pdf_font()
 
@@ -283,17 +363,21 @@ class ExportService:
         body = ParagraphStyle(
             "Body", fontName=cls.PDF_FONT, fontSize=style.body_font_size,
             leading=style.body_font_size * style.line_spacing,
-            spaceAfter=style.paragraph_spacing,
+            spaceAfter=style.paragraph_spacing, wordWrap="CJK",
         )
-        h1 = ParagraphStyle("H1", parent=body, fontSize=style.heading1_font_size,
+        item = ParagraphStyle("List", parent=body, leftIndent=2 * style.body_font_size,
+                              firstLineIndent=-1.5 * style.body_font_size)
+        heading = ParagraphStyle("Heading", parent=body, keepWithNext=True,
+                                 textColor=colors.HexColor("#" + cls._rgb_to_hex(style.heading_color)))
+        h1 = ParagraphStyle("H1", parent=heading, fontSize=style.heading1_font_size,
                             leading=style.heading1_font_size * 1.3, spaceBefore=14, spaceAfter=8)
-        h2 = ParagraphStyle("H2", parent=body, fontSize=style.heading2_font_size,
+        h2 = ParagraphStyle("H2", parent=heading, fontSize=style.heading2_font_size,
                             leading=style.heading2_font_size * 1.3, spaceBefore=10, spaceAfter=6)
-        h3 = ParagraphStyle("H3", parent=body, fontSize=style.body_font_size + 1,
+        h3 = ParagraphStyle("H3", parent=heading, fontSize=style.body_font_size + 1,
                             leading=(style.body_font_size + 1) * 1.3, spaceBefore=8, spaceAfter=4)
         title_style = ParagraphStyle(
             "DocTitle", fontName=cls.PDF_FONT, fontSize=style.title_font_size,
-            leading=style.title_font_size * 1.4, alignment=1, spaceAfter=24,
+            leading=style.title_font_size * 1.4, alignment=1, spaceAfter=24, wordWrap="CJK",
         )
         center = ParagraphStyle("Center", parent=body, alignment=1)
 
@@ -307,39 +391,19 @@ class ExportService:
             elements.append(Paragraph(datetime.now().strftime("%Y年%m月%d日"), center))
             elements.append(PageBreak())
 
-        # 渲染 Markdown 内容
-        lines = content.split("\n")
-        i = 0
-        while i < len(lines):
-            line = lines[i].rstrip()
-            stripped = line.strip()
-            if not stripped:
-                i += 1
-                continue
-
-            if stripped.startswith("# "):
-                elements.append(Paragraph(cls._md_escape(stripped[2:]), h1))
-            elif stripped.startswith("## "):
-                elements.append(Paragraph(cls._md_escape(stripped[3:]), h2))
-            elif stripped.startswith("### "):
-                elements.append(Paragraph(cls._md_escape(stripped[4:]), h3))
-            elif stripped.startswith("|") and i + 1 < len(lines) and "---" in lines[i + 1]:
-                # Markdown 表格
-                table_lines = [stripped]
-                i += 2  # 跳过表头分隔行
-                while i < len(lines) and lines[i].strip().startswith("|"):
-                    table_lines.append(lines[i].strip())
-                    i += 1
-                elements.extend(cls._pdf_table(table_lines, style))
-                continue
-            elif stripped.startswith(("- ", "* ")) or re.match(r"^\d+\.\s", stripped):
-                text = re.sub(r"^(\d+\.\s)", "• ", stripped)
-                text = re.sub(r"^(-\s|\*\s)", "• ", text)
-                elements.append(Paragraph(
-                    "&nbsp;&nbsp;" + cls._md_escape(text), body))
+        for kind, value in _markdown_blocks(content):
+            if kind == "heading":
+                level, text = value
+                elements.append(Paragraph(cls._md_escape(cls._md_plain(text)), {1: h1, 2: h2}.get(level, h3)))
+            elif kind == "rule":
+                elements.append(HRFlowable(width="100%", thickness=0.5, color=colors.lightgrey,
+                                           spaceBefore=4, spaceAfter=8))
+            elif kind == "table":
+                elements.extend(cls._pdf_table(value, style))
             else:
-                elements.append(Paragraph(cls._md_escape(cls._md_plain(stripped)), body))
-            i += 1
+                prefix = "• " if kind == "bullet" else ""
+                elements.append(Paragraph(prefix + cls._pdf_inline(value, style),
+                                          item if kind in ("number", "bullet") else body))
 
         doc.build(elements)
         logger.info(f"PDF文档已导出: {file_path}")
@@ -369,58 +433,76 @@ class ExportService:
 
     @staticmethod
     def _md_plain(text: str) -> str:
-        """去除Markdown强调标记（CID字体不支持加粗，避免出现星号）"""
-        text = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
-        text = re.sub(r"\*([^*\n]+)\*", r"\1", text)
-        text = re.sub(r"`([^`]+)`", r"\1", text)
-        return text
+        return "".join(part for _, part in _inline_parts(text))
+
+    @classmethod
+    def _pdf_inline(cls, text, style):
+        # STSong-Light 没有粗斜体字形，用文本颜色区分强调，仅插入本地生成的标签。
+        colors = {"bold": cls._rgb_to_hex(style.heading_color), "italic": "52677B"}
+        parts = []
+        for kind, part in _inline_parts(text):
+            escaped = cls._md_escape(part)
+            parts.append(f'<font color="#{colors[kind]}">{escaped}</font>' if kind in colors else escaped)
+        return "".join(parts)
 
     @classmethod
     def _pdf_table(cls, lines: List[str], style: ExportStyle) -> List[Any]:
         """将Markdown表格行转换为 reportlab Table flowable"""
         from reportlab.lib import colors
         from reportlab.lib.styles import ParagraphStyle
-        from reportlab.platypus import Table, TableStyle, Paragraph, Spacer
+        from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+        from reportlab.lib.units import cm
+        from reportlab.platypus import Table, TableStyle, Paragraph, PageBreak
 
-        rows = []
-        for line in lines:
-            if re.match(r"^\|?[\s:|-]+\|?$", line):
-                continue
-            cells = [c.strip() for c in line.strip().strip("|").split("|")]
-            rows.append(cells)
-        if not rows:
+        class ReportTable(Table):
+            def split(self, availWidth, availHeight):
+                parts = super().split(availWidth, availHeight)
+                if len(parts) > 1:
+                    # 剩余空间可能只放得下一小段长行。续表应从新页开始，
+                    # 否则重复表头会同时出现在当前页底部和下一页顶部。
+                    parts.insert(1, PageBreak())
+                return parts
+
+        rows, alignments = _table_data(lines)
+        if not rows or not rows[0]:
             return []
 
         cell_style = ParagraphStyle(
             "Cell", fontName=cls.PDF_FONT, fontSize=style.table_font_size,
-            leading=style.table_font_size * 1.3,
+            leading=style.table_font_size * 1.3, wordWrap="CJK",
         )
         header_style = ParagraphStyle(
-            "CellHeader", parent=cell_style, textColor=colors.HexColor("#003366"),
+            "CellHeader", parent=cell_style, textColor=colors.HexColor("#" + cls._rgb_to_hex(style.table_header_color)),
         )
+        aligned = {"LEFT": TA_LEFT, "CENTER": TA_CENTER, "RIGHT": TA_RIGHT}
+        cell_styles = [ParagraphStyle(f"Cell{i}", parent=cell_style, alignment=aligned.get(a, TA_LEFT))
+                       for i, a in enumerate(alignments)]
+        header_style.alignment = TA_CENTER
         data = []
         for r_i, row in enumerate(rows):
             data.append([
-                Paragraph(cls._md_escape(cls._md_plain(c)), header_style if r_i == 0 else cell_style)
-                for c in row
+                Paragraph(cls._pdf_inline(c, style), header_style if r_i == 0 else cell_styles[i])
+                for i, c in enumerate(row)
             ])
 
         # 固定列宽：避免表格总宽超过可用宽度导致 negative availWidth 布局错误
-        from reportlab.lib.units import cm
-        usable_width = 21.0 * cm - (style.page_margin_left + style.page_margin_right) * cm
-        col_count = max(len(r) for r in rows) or 1
+        # SimpleDocTemplate 的默认内容框左右各留有 6pt 内边距。
+        usable_width = 21.0 * cm - (style.page_margin_left + style.page_margin_right) * cm - 12
+        col_count = len(rows[0])
         col_widths = [usable_width / col_count] * col_count
 
-        table = Table(data, colWidths=col_widths, hAlign="CENTER")
+        # 最小拆分片段保留一行文字和上下各 3pt 的留白，允许末页只余一行。
+        table = ReportTable(data, colWidths=col_widths, hAlign="CENTER", repeatRows=1,
+                            splitInRow=cell_style.leading + 6, spaceAfter=8)
         table.setStyle(TableStyle([
             ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(
                 "#%02X%02X%02X" % style.table_header_bg)),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
             ("TOPPADDING", (0, 0), (-1, -1), 3),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
         ]))
-        return [table, Spacer(1, 8)]
+        return [table]
 
     # ─── 内部方法 ────────────────────────────────────
 
@@ -428,6 +510,8 @@ class ExportService:
     def _setup_page(cls, doc: Document, style: ExportStyle):
         """设置页面边距"""
         section = doc.sections[0]
+        section.page_width = Cm(21)
+        section.page_height = Cm(29.7)
         section.top_margin = Cm(style.page_margin_top)
         section.bottom_margin = Cm(style.page_margin_bottom)
         section.left_margin = Cm(style.page_margin_left)
@@ -441,10 +525,7 @@ class ExportService:
         font.name = style.font_name
         font.size = Pt(style.body_font_size)
         # 设置中文字体
-        rPr = style_obj.element.get_or_add_rPr()
-        rFonts = OxmlElement('w:rFonts')
-        rFonts.set(qn('w:eastAsia'), style.font_name)
-        rPr.insert(0, rFonts)
+        style_obj.element.get_or_add_rPr().get_or_add_rFonts().set(qn('w:eastAsia'), style.font_name)
 
     @classmethod
     def _add_title_page(cls, doc: Document, title: str, style: ExportStyle):
@@ -461,10 +542,7 @@ class ExportService:
         title_run.font.name = style.font_name
         title_run.font.color.rgb = RGBColor(*style.title_color)
         title_run.bold = True
-        rPr = title_run._element.get_or_add_rPr()
-        rFonts = OxmlElement('w:rFonts')
-        rFonts.set(qn('w:eastAsia'), style.font_name)
-        rPr.insert(0, rFonts)
+        title_run._element.get_or_add_rPr().get_or_add_rFonts().set(qn('w:eastAsia'), style.font_name)
 
         doc.add_paragraph()
 
@@ -483,72 +561,54 @@ class ExportService:
         heading = doc.add_heading(text, level=level)
         for run in heading.runs:
             run.font.name = style.font_name
+            if level in (1, 2):
+                run.font.size = Pt(style.heading1_font_size if level == 1 else style.heading2_font_size)
             run.font.color.rgb = RGBColor(*style.heading_color)
-            rPr = run._element.get_or_add_rPr()
-            rFonts = OxmlElement('w:rFonts')
-            rFonts.set(qn('w:eastAsia'), style.font_name)
-            rPr.insert(0, rFonts)
+            run._element.get_or_add_rPr().get_or_add_rFonts().set(qn('w:eastAsia'), style.font_name)
+
+    @staticmethod
+    def _word_inline(paragraph, text):
+        for kind, part in _inline_parts(text):
+            run = paragraph.add_run(part)
+            if kind == "bold":
+                run.bold = True
+            elif kind == "italic":
+                run.italic = True
 
     @classmethod
     def _render_content(cls, doc: Document, content: str, style: ExportStyle):
         """渲染Markdown内容到Word文档"""
-        lines = content.split('\n')
-        i = 0
-        while i < len(lines):
-            line = lines[i].strip()
-            if not line:
-                i += 1
-                continue
-
-            # 标题
-            if line.startswith('# '):
-                cls._add_heading(doc, line[2:], style, level=1)
-            elif line.startswith('## '):
-                cls._add_heading(doc, line[3:], style, level=2)
-            elif line.startswith('### '):
-                cls._add_heading(doc, line[4:], style, level=3)
-            # 表格
-            elif line.startswith('|') and '---' in lines[i + 1] if i + 1 < len(lines) else False:
-                table_lines = [line]
-                i += 1
-                # 分隔行
-                if i < len(lines):
-                    table_lines.append(lines[i])
-                    i += 1
-                # 数据行
-                while i < len(lines) and lines[i].strip().startswith('|'):
-                    table_lines.append(lines[i])
-                    i += 1
-                cls._render_table(doc, table_lines, style)
-                continue
+        for kind, value in _markdown_blocks(content):
+            if kind == "heading":
+                level, text = value
+                cls._add_heading(doc, cls._md_plain(text), style, level)
+            elif kind == "table":
+                cls._render_table(doc, value, style)
+            elif kind == "rule":
+                border = OxmlElement("w:pBdr")
+                bottom = OxmlElement("w:bottom")
+                bottom.set(qn("w:val"), "single")
+                bottom.set(qn("w:sz"), "4")
+                bottom.set(qn("w:color"), "CDD5DD")
+                border.append(bottom)
+                doc.add_paragraph()._p.get_or_add_pPr().append(border)
             else:
-                para = doc.add_paragraph(line)
+                para = doc.add_paragraph(style="List Bullet" if kind == "bullet" else None)
+                cls._word_inline(para, value)
                 para_format = para.paragraph_format
+                if kind == "number":
+                    # 保留源文档的起始序号、跳号及括号，换行后悬挂缩进。
+                    para_format.left_indent = Pt(2 * style.body_font_size)
+                    para_format.first_line_indent = Pt(-1.5 * style.body_font_size)
                 para_format.line_spacing = style.line_spacing
                 para_format.space_after = Pt(style.paragraph_spacing)
-
-            i += 1
 
     @classmethod
     def _render_table(cls, doc: Document, lines: List[str], style: ExportStyle):
         """渲染Markdown表格"""
-        if len(lines) < 2:
-            return
-
-        rows = []
-        for line in lines:
-            if line.strip().startswith('|---'):
-                continue
-            cells = [cell.strip() for cell in line.strip('|').split('|')]
-            rows.append(cells)
-
-        if not rows:
-            return
-
-        headers = rows[0] if rows else []
-        data = rows[1:] if len(rows) > 1 else []
-
-        cls._create_formatted_table(doc, headers, data, style)
+        rows, alignments = _table_data(lines)
+        if rows:
+            cls._create_formatted_table(doc, rows[0], rows[1:], style, alignments)
 
     @classmethod
     def _create_formatted_table(
@@ -557,6 +617,7 @@ class ExportService:
         headers: List[str],
         data: List[List[str]],
         style: ExportStyle,
+        alignments: Optional[List[Optional[str]]] = None,
     ):
         """创建格式化表格"""
         if not headers:
@@ -566,23 +627,19 @@ class ExportService:
         table = doc.add_table(rows=1 + len(data), cols=cols)
         table.style = 'Table Grid'
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
+        table.autofit = False
+        table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
 
-        # 表头
-        header_cells = table.rows[0].cells
-        for j, header in enumerate(headers):
-            cell = header_cells[j]
-            cell.text = header
-            cls._format_cell(cell, style, is_header=True)
-
-        # 数据行
-        for i, row_data in enumerate(data):
-            row_cells = table.rows[i + 1].cells
-            for j, value in enumerate(row_data):
-                if j >= cols:
-                    break
-                cell = row_cells[j]
-                cell.text = value if value else ""
-                cls._format_cell(cell, style, is_header=False)
+        for i, values in enumerate([headers, *data]):
+            for j, (cell, value) in enumerate(zip(table.rows[i].cells, values)):
+                text = str(value) if value is not None else ""
+                if alignments is None:
+                    cell.text = text  # 直接导出的指标、评分字段是原始数据
+                else:
+                    cls._word_inline(cell.paragraphs[0], text)
+                cls._format_cell(cell, style, is_header=i == 0)
+                if i and alignments is not None:
+                    cell.paragraphs[0].alignment = getattr(WD_ALIGN_PARAGRAPH, alignments[j] or "LEFT")
 
     @classmethod
     def _format_cell(
@@ -614,7 +671,7 @@ class ExportService:
         """清理文件名中的非法字符"""
         illegal_chars = r'[\\/*?:"<>|]'
         safe = re.sub(illegal_chars, '_', name)
-        return safe.strip()[:200]
+        return re.sub(r'[\x00-\x1f\x7f]', '_', safe).strip(" .")[:200]
 
     @classmethod
     def _rgb_to_hex(cls, rgb: Tuple[int, int, int]) -> str:

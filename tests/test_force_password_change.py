@@ -15,6 +15,7 @@
     否则前端会当成登录失效把人踢回登录页，形成「改不了密也进不去」的死循环。
 """
 import asyncio
+import hashlib
 from types import SimpleNamespace
 
 import pytest
@@ -140,9 +141,14 @@ def test_mark_default_password_users_only_flags_default_ones():
     own_user = User(id=2, username="someone", password_hash=f"{other_salt}:{other_hash}",
                     role=UserRole.USER, must_change_password=False)
 
+    old_salt = "senior"
+    legacy_hash = hashlib.sha256((old_salt + "PriorAccount#42").encode()).hexdigest()
+    legacy_user = User(id=3, username="migrating", password_hash=f"{old_salt}:{legacy_hash}",
+                       role=UserRole.USER, must_change_password=False)
+
     class _Q:
         def all(self_inner):
-            return [default_user, own_user]
+            return [default_user, own_user, legacy_user]
 
     class _DB:
         committed = 0
@@ -157,6 +163,7 @@ def test_mark_default_password_users_only_flags_default_ones():
     assert marked == ["admin"], f"误伤了改过密码的账号: {marked}"
     assert default_user.must_change_password is True
     assert own_user.must_change_password is False
+    assert legacy_user.must_change_password is False
 
 
 def test_mark_default_password_users_skips_already_flagged():

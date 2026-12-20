@@ -35,6 +35,12 @@ ADMIN_ID = 1
 
 @pytest.fixture
 def api(tmp_path, monkeypatch):
+    from backend.agents import performance_agent
+    from backend.services import cleanup_service, indicator_templates
+
+    monkeypatch.setattr(cleanup_service, "__file__", str(tmp_path / "backend/services/cleanup_service.py"))
+    monkeypatch.setattr(performance_agent, "STATE_BACKUP_DIR", tmp_path / "state_backups")
+    monkeypatch.setattr(indicator_templates, "TEMPLATES_DIR", tmp_path / "templates")
     engine = create_engine(f"sqlite:///{(tmp_path / 'b2.db').as_posix()}")
     database.Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine)

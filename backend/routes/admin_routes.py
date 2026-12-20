@@ -4,7 +4,7 @@ Admin 管理路由
 所有端点需要管理员权限
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func, text, case
 from typing import Optional, List
@@ -19,33 +19,21 @@ import platform
 from pathlib import Path
 
 from backend.database import get_db
+from backend.services import model_registry, scoring
 from backend.services.secret_box import SECRET_MASK, encrypt_secret, mask_secret
 from backend.models.user_models import (
     User, UserRole, WorkflowSession, OperationLog,
     ModelConfig, PromptTemplate, KnowledgeBase, PromptVersion,
-    AiConversation, AiMessage, TokenUsage, Notification, Report,
-    ReportModuleSequence, Project, ProjectFile,
+    AiConversation, AiMessage, TokenUsage, Notification,
+    ReportModuleSequence, ProjectFile,
 )
 
-# 可选模型（可能不存在）
-try:
-    from backend.models.user_models import QuestionnaireAnswer
-    HAS_QUESTIONNAIRE_TABLES = True
-except ImportError:
-    HAS_QUESTIONNAIRE_TABLES = False
-
-try:
-    from backend.models.user_models import ShortTermMemory, LongTermMemory
-    from backend.models.memory_models import ConversationSummary
-    HAS_MEMORY_TABLES = True
-except ImportError:
-    try:
-        from backend.models.memory_models import ShortTermMemory, LongTermMemory, ConversationSummary
-        HAS_MEMORY_TABLES = True
-    except ImportError:
-        HAS_MEMORY_TABLES = False
-from backend.middleware.auth_middleware import get_current_user, get_admin_user
-from backend.services.auth_service import create_user, get_user_by_id, get_all_users, update_user_status, hash_password
+from backend.middleware.auth_middleware import get_admin_user, issue_session_tokens
+from backend.services.auth_service import (
+    audit_user, change_own_password, commit_user_change, create_user, get_user_by_id, lock_user,
+    set_active, set_password, validate_username,
+)
+from backend.services.cleanup_service import AccountInUse, CleanupService, RetentionPlanChanged
 from backend.utils.time_utils import utc_iso, utcnow, local_day_start_utc
 
 router = APIRouter(
@@ -104,54 +92,16 @@ def admin_change_own_password(
     db: Session = Depends(get_db),
 ):
     """管理员自助改密 — 用自己的旧口令换新口令，不依赖任何业务接口"""
-    from backend.services.auth_service import verify_password
-
-    old_password = (req.old_password or "").strip()
-    new_password = req.new_password or ""
-    if not old_password or not new_password:
-        raise HTTPException(status_code=400, detail="请填写旧密码和新密码")
-    if len(new_password) < 6:
-        raise HTTPException(status_code=400, detail="新密码长度不能少于 6 位")
-    if new_password == old_password:
-        raise HTTPException(status_code=400, detail="新密码不能与旧密码相同")
-
-    stored = admin.password_hash or ""
-    if ":" not in stored:
-        raise HTTPException(status_code=500, detail="账号口令数据异常，请联系系统维护人员")
-    salt, stored_hash = stored.split(":", 1)
-    if not verify_password(old_password, stored_hash, salt):
-        raise HTTPException(status_code=400, detail="旧密码不正确")
-
-    new_hash, new_salt = hash_password(new_password)
-    admin.password_hash = f"{new_salt}:{new_hash}"
-    admin.must_change_password = False
-    # 旧令牌立即作废，但补发一枚给当前这台设备，避免刚改完就被踢出去
-    admin.token_version = int(getattr(admin, "token_version", 0) or 0) + 1
-    db.commit()
-
-    _log_operation(
-        db,
-        user_id=admin.id,
-        username=admin.username,
-        action="admin_change_password",
-        resource_type="user",
-        resource_id=str(admin.id),
-        detail="管理员自助修改密码",
-    )
-
-    from backend.middleware.auth_middleware import create_access_token
-
-    new_access = create_access_token(data={
-        "user_id": admin.id,
-        "username": admin.username,
-        "role": admin.role.value if isinstance(admin.role, UserRole) else admin.role,
-        "ver": int(admin.token_version or 0),
-    })
-    return {
-        "success": True,
-        "message": "密码修改成功",
-        "data": {"access_token": new_access},
-    }
+    try:
+        admin = change_own_password(db, admin, req.old_password, req.new_password)
+        admin.must_change_password = False
+        audit_user(db, admin, admin, "admin_change_password", "管理员自助修改密码")
+        tokens = issue_session_tokens(admin)
+        commit_user_change(db)
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"success": True, "message": "密码修改成功", "data": tokens}
 
 
 # ═══════════════════════════════════════════════════════
@@ -284,15 +234,12 @@ def admin_list_users(
 
 
 @router.post("/users")
-def admin_create_user(req: AdminCreateUserRequest, db: Session = Depends(get_db)):
-    """管理员创建新用户"""
+def admin_create_user(req: AdminCreateUserRequest, db: Session = Depends(get_db),
+                      admin: User = Depends(get_admin_user)):
+    """管理员代设初始口令，用户首次登录时必须自行更换。"""
     try:
-        user = create_user(db, req.username, req.password, req.phone, role=req.role)
-        _log_operation(
-            db, user_id=user.id, username=req.username,
-            action="admin_create_user", resource_type="user",
-            detail=f"管理员创建用户 {req.username}, 角色={req.role}",
-        )
+        user = create_user(db, req.username, req.password, req.phone, role=req.role,
+                           must_change_password=True, actor=admin)
         return {
             "success": True,
             "message": f"用户 '{req.username}' 创建成功",
@@ -384,44 +331,42 @@ def admin_get_user(user_id: int, db: Session = Depends(get_db)):
 
 
 @router.put("/users/{user_id}")
-def admin_update_user(user_id: int, req: AdminUpdateUserRequest, db: Session = Depends(get_db)):
-    """管理员更新用户信息"""
-    user = get_user_by_id(db, user_id)
+def admin_update_user(user_id: int, req: AdminUpdateUserRequest, db: Session = Depends(get_db),
+                      admin: User = Depends(get_admin_user)):
+    """管理员更新用户信息，密码和启用状态变化立即结束原登录会话。"""
+    user = lock_user(db, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
 
     changed = []
-    if req.username and req.username != user.username:
-        existing = db.query(User).filter(User.username == req.username).first()
-        if existing:
-            raise HTTPException(status_code=400, detail="用户名已存在")
-        user.username = req.username
-        changed.append("username")
-    if req.phone is not None:
-        user.phone = req.phone
-        changed.append("phone")
-    if req.is_active is not None:
-        user.is_active = req.is_active
-        changed.append(f"is_active={req.is_active}")
-    if req.password:
-        # 修改密码
-        password_hash, salt = hash_password(req.password)
-        user.password_hash = f"{salt}:{password_hash}"
-        # 管理员设的密码本人并不知道（或只是临时口令），置位后强制其下次登录自行改密
-        user.must_change_password = True
-        # 管理员重置口令 → 该用户已登录的会话必须立刻失效（批次 25）
-        user.token_version = int(getattr(user, "token_version", 0) or 0) + 1
-        changed.append("password")
-
-    db.commit()
-    db.refresh(user)
-
-    _log_operation(
-        db, user_id=user_id, username=user.username,
-        action="admin_update_user", resource_type="user",
-        detail=f"管理员更新用户 {user.username}: {', '.join(changed)}",
-    )
-    return {"success": True, "message": f"用户 {user_id} 已更新: {', '.join(changed)}"}
+    try:
+        if req.username is not None:
+            username = validate_username(req.username)
+            if username != user.username:
+                user.username = username
+                changed.append("username")
+        if req.phone is not None and req.phone != user.phone:
+            if len(req.phone) > 20:
+                raise ValueError("手机号不能超过20个字符")
+            user.phone = req.phone
+            changed.append("phone")
+        if req.is_active is not None and req.is_active != user.is_active:
+            set_active(user, req.is_active, admin)
+            changed.append(f"is_active={req.is_active}")
+        if req.password is not None:
+            if admin.id == user_id:
+                raise ValueError("请通过修改本人密码入口更换自己的口令")
+            set_password(user, req.password)
+            user.must_change_password = True
+            changed.append("password")
+        if not changed:
+            return {"success": True, "message": "账号信息未变化"}
+        audit_user(db, admin, user, "admin_update_user", f"更新账号信息 {', '.join(changed)}")
+        commit_user_change(db)
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"success": True, "message": f"用户 {user_id} 已更新"}
 
 
 @router.delete("/users/{user_id}")
@@ -430,22 +375,16 @@ def admin_delete_user(
     admin: User = Depends(get_admin_user),
     db: Session = Depends(get_db),
 ):
-    """管理员删除用户（软删除 — 禁用账户）"""
-    user = get_user_by_id(db, user_id)
+    """兼容原删除接口，执行账号禁用。"""
+    user = lock_user(db, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
     if user.role == UserRole.ADMIN:
         raise HTTPException(status_code=400, detail="不能删除管理员账户")
-
     username = user.username
-    user.is_active = False
-    db.commit()
-
-    _log_operation(
-        db, user_id=admin.id, username=admin.username,
-        action="admin_delete_user", resource_type="user", resource_id=str(user_id),
-        detail=f"管理员禁用用户 {username}",
-    )
+    set_active(user, False, admin)
+    audit_user(db, admin, user, "admin_delete_user", "管理员禁用用户")
+    commit_user_change(db)
     return {"success": True, "message": f"用户 '{username}' 已被禁用"}
 
 
@@ -455,157 +394,21 @@ def admin_deactivate_user(
     admin: User = Depends(get_admin_user),
     db: Session = Depends(get_db),
 ):
-    """管理员注销用户（硬删除 — 彻底删除用户及所有关联数据）"""
-    username = ""
-    session_ids = []
+    """注销普通账号。清理失败时明确区分事务回滚和已提交后的磁盘问题。"""
     try:
-        user = get_user_by_id(db, user_id)
-        if not user:
-            raise HTTPException(status_code=404, detail="用户不存在")
-        if user.role == UserRole.ADMIN:
-            raise HTTPException(status_code=400, detail="不能注销管理员账户")
-
-        username = user.username
-
-        # 提前获取session_ids
-        try:
-            session_ids = [
-                s[0] for s in db.query(WorkflowSession.session_id)
-                .filter(WorkflowSession.user_id == user_id).all()
-            ]
-        except Exception:
-            session_ids = []
-
-        # 提前获取对话ID
-        conv_ids = []
-        try:
-            conv_ids = [
-                c[0] for c in db.query(AiConversation.id)
-                .filter(AiConversation.user_id == user_id).all()
-            ]
-        except Exception:
-            conv_ids = []
-
-        # ── 按依赖顺序逐表删除（使用ORM，失败不回滚整个事务） ──
-
-        # 1. AiMessage → AiConversation（外键依赖）
-        if conv_ids:
-            db.query(AiMessage).filter(AiMessage.conversation_id.in_(conv_ids)).delete(synchronize_session=False)
-        db.query(AiConversation).filter(AiConversation.user_id == user_id).delete(synchronize_session=False)
-
-        # 2. Notification, TokenUsage, Report（都有 user_id）
-        db.query(Notification).filter(Notification.user_id == user_id).delete()
-        db.query(TokenUsage).filter(TokenUsage.user_id == user_id).delete()
-        db.query(Report).filter(Report.user_id == user_id).delete()
-
-        # 3. QuestionnaireAnswer（没有 user_id，用 session_id 关联）
-        if session_ids and HAS_QUESTIONNAIRE_TABLES:
-            try:
-                db.query(QuestionnaireAnswer).filter(
-                    QuestionnaireAnswer.session_id.in_(session_ids)
-                ).delete(synchronize_session=False)
-            except Exception as e:
-                logger.warning("删除问卷答案失败: {}", str(e))
-
-        # 4. 记忆表（FK → user_sessions.session_id）
-        if session_ids and HAS_MEMORY_TABLES:
-            for cls in [ShortTermMemory, LongTermMemory, ConversationSummary]:
-                try:
-                    db.query(cls).filter(cls.session_id.in_(session_ids)).delete(synchronize_session=False)
-                except Exception:
-                    pass
-
-        # 5. WorkflowSession
-        db.query(WorkflowSession).filter(WorkflowSession.user_id == user_id).delete(synchronize_session=False)
-
-        # 6. OperationLog（FK → users.id，必须在User前删除）
-        db.query(OperationLog).filter(OperationLog.user_id == user_id).delete()
-
-        # 7. User（ORM cascade → Project → Report/ProjectFile）
-        db.delete(user)
-        db.commit()
-        logger.info("用户注销成功: {} (id={})", username, user_id)
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        db.rollback()
-        logger.error("注销用户 {} (id={}) 失败: {}", username, user_id, str(e))
-        raise HTTPException(status_code=500, detail=f"注销失败: {str(e)}")
-
-    # ── 提交后清理 ──
-
-    # 磁盘上的上传件与导出件：库里的记录跟着 cascade 没了，但盘上的文件不会自己消失。
-    # 只删库不删盘 = 空间没释放、数据还在，等于「注销」了两次都没删干净。
-    disk_stats = {"files": 0, "bytes": 0, "dirs": 0, "errors": []}
-    try:
-        from backend.services.cleanup_service import CleanupService
-        disk_stats = CleanupService.purge_user_disk_artifacts(user_id)
-    except Exception as e:  # noqa: BLE001 磁盘清理失败不该影响已完成的注销
-        logger.error("清理用户 {} 的磁盘残留失败: {}", user_id, str(e))
-
-    # 磁盘备份
-    try:
-        backup_dir = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-            "state_backups"
-        )
-        for sid in session_ids:
-            f = os.path.join(backup_dir, f"{sid}.json")
-            if os.path.exists(f):
-                os.remove(f)
-    except Exception:
-        pass
-
-    # 问卷缓存
-    try:
-        from backend.routes import _shared_state
-        _QUESTIONNAIRE_CACHE = _shared_state._QUESTIONNAIRE_CACHE
-        for sid in session_ids:
-            _QUESTIONNAIRE_CACHE.pop(sid, None)
-            if sid in _shared_state.active_workflows:
-                try: _shared_state.active_workflows[sid].close()
-                except Exception: pass
-                _shared_state.active_workflows.pop(sid, None)
-            _shared_state._WORKFLOW_PROGRESS.pop(sid, None)
-    except Exception:
-        pass
-
-    # ── 操作日志 ──
-    # 必须记在「操作者」名下：被注销的用户行已经删除，再用它的 id 写 OperationLog
-    # 会撞 `operation_logs.user_id → users.id` 外键，写入必然失败；而失败又被
-    # 下面的 except 吞掉，于是最该留痕的操作反而一条记录都没有。
-    try:
-        _log_operation(
-            db,
-            user_id=admin.id,
-            username=admin.username,
-            action="admin_deactivate_user",
-            resource_type="user",
-            resource_id=str(user_id),
-            detail=(
-                f"管理员注销并删除用户 {username}(id={user_id}) 及其所有关联数据；"
-                f"清理磁盘文件 {disk_stats['files']} 个 / "
-                f"{disk_stats['bytes'] / 1024 / 1024:.2f} MB、"
-                f"导出目录 {disk_stats['dirs']} 个"
-            ),
-        )
-    except Exception as e:  # noqa: BLE001 审计失败不应回滚已完成的删除
-        logger.error("注销用户的审计日志写入失败: target={} err={}", user_id, str(e))
-
-    return {
-        "success": True,
-        "message": (
-            f"用户 '{username}' 已注销，数据库记录与磁盘文件均已删除"
-            f"（文件 {disk_stats['files']} 个，释放 {disk_stats['bytes'] / 1024 / 1024:.2f} MB）"
-        ),
-        "data": {
-            "deleted_files": disk_stats["files"],
-            "freed_bytes": disk_stats["bytes"],
-            "deleted_export_dirs": disk_stats["dirs"],
-            "errors": disk_stats["errors"],
-        },
-    }
+        data = CleanupService.deactivate_user(db, user_id, admin=admin)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="用户不存在") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="不能注销管理员账户") from exc
+    except AccountInUse as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("管理员注销账号失败 ({})", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="注销失败，请检查关联数据后重试") from exc
+    message = ("账号已注销，仍有磁盘文件或缓存待清理" if data["errors"]
+               else "账号已注销，数据库记录与磁盘文件均已删除")
+    return {"success": True, "message": message, "data": data}
 
 
 # ═══════════════════════════════════════════════════════
@@ -895,7 +698,9 @@ def admin_fail_workflow(
     """
     from backend.routes import _shared_state
 
-    w = db.query(WorkflowSession).filter(WorkflowSession.session_id == session_id).first()
+    w = db.query(WorkflowSession).filter(
+        WorkflowSession.session_id == session_id
+    ).populate_existing().with_for_update().first()
     if not w:
         raise HTTPException(status_code=404, detail="工作流不存在")
     if w.status in _TERMINAL_WF_STATUS:
@@ -913,20 +718,7 @@ def admin_fail_workflow(
     w.errors = json.dumps(errors, ensure_ascii=False)
     db.commit()
 
-    # 进程内实例与进度一起收掉，否则列表还会显示它在「运行中」
-    released = False
-    try:
-        inst = _shared_state.active_workflows.pop(session_id, None)
-        if inst is not None:
-            released = True
-            try:
-                inst.close()
-            except Exception:  # noqa: BLE001 关闭失败不影响标记结果
-                pass
-        _shared_state.active_workflow_configs.pop(session_id, None)
-        _shared_state._WORKFLOW_PROGRESS.pop(session_id, None)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("清理工作流内存状态失败: {} {}", session_id, str(exc))
+    released = _shared_state.request_stop(session_id, "failed", "管理员已终止工作流")
 
     _log_operation(
         db, admin.id, admin.username, "admin_fail_workflow",
@@ -947,11 +739,12 @@ def admin_fail_workflow(
 
 
 class ModelConfigRequest(BaseModel):
-    platform: str
-    model_name: str
-    model_id: Optional[str] = None
-    api_key: Optional[str] = None
-    api_base_url: Optional[str] = None
+    model_config = ConfigDict(str_strip_whitespace=True)
+    platform: str = Field(min_length=1, max_length=50)
+    model_name: str = Field(min_length=1, max_length=100)
+    model_id: Optional[str] = Field(None, max_length=100)
+    api_key: Optional[str] = Field(None, max_length=500)
+    api_base_url: Optional[str] = Field(None, max_length=500)
     is_enabled: bool = True
     supports_vision: bool = False
     supports_file: bool = False
@@ -961,6 +754,45 @@ class ModelToggleRequest(BaseModel):
     is_enabled: bool
 
 
+def _model_row(db, model_id):
+    row = db.query(ModelConfig).filter(ModelConfig.id == model_id).first()
+    if (not row or row.platform.casefold() == model_registry.SYSTEM
+            or row.model_name.casefold() == model_registry.SYSTEM):
+        raise HTTPException(status_code=404, detail="模型不存在")
+    return row
+
+
+def _validate_model(db, req, old=None):
+    identifier = req.model_id or req.model_name
+    if model_registry.SYSTEM in {req.model_name.casefold(), req.platform.casefold(), identifier.casefold()}:
+        raise HTTPException(status_code=422, detail="保留的系统配置标识不可用作模型")
+    if req.api_base_url and not model_registry.valid_url(req.api_base_url):
+        raise HTTPException(status_code=422, detail="模型地址须为 HTTPS 或本机 HTTP 地址，且不含凭据和查询参数")
+    destination = model_registry.from_row(ModelConfig(platform=req.platform, model_name=req.model_name,
+                                                       api_base_url=req.api_base_url, is_enabled=True))
+    if not destination.base_url:
+        raise HTTPException(status_code=422, detail="自定义模型须填写服务地址")
+    if req.api_key == SECRET_MASK and not old:
+        raise HTTPException(status_code=422, detail="密钥掩码不可用作新密钥")
+    if old and old.api_key and (not req.api_key or req.api_key == SECRET_MASK):
+        if destination.base_url != model_registry.from_row(old).base_url:
+            raise HTTPException(status_code=422, detail="更换服务地址时须重新输入该地址专用的密钥")
+    if not old or (req.model_name, identifier) != (old.model_name, old.model_id or old.model_name):
+        names = (req.model_name, identifier)
+        query = db.query(ModelConfig).filter(ModelConfig.model_name.in_(names) | ModelConfig.model_id.in_(names))
+        if old:
+            query = query.filter(ModelConfig.id != old.id)
+        if query.first():
+            raise HTTPException(status_code=400, detail="模型名称或标识已存在")
+
+
+def _stored_key(value):
+    encoded = encrypt_secret(value)
+    if encoded and len(encoded) > 500:
+        raise HTTPException(status_code=422, detail="密钥加密后超过数据库长度限制")
+    return encoded
+
+
 @router.get("/models")
 def admin_list_models(db: Session = Depends(get_db)):
     """获取所有模型配置
@@ -968,7 +800,8 @@ def admin_list_models(db: Session = Depends(get_db)):
     密钥一律返回固定掩码 + has_api_key 布尔位：管理员只需要知道「配没配」，
     不需要（也不应该）看到密钥本身。旧实现返回前 8 位，等于泄露半个密钥。
     """
-    models = db.query(ModelConfig).order_by(ModelConfig.sort_order).all()
+    models = db.query(ModelConfig).order_by(ModelConfig.sort_order, ModelConfig.id).all()
+    default = model_registry.default_name(db, models)
     return {
         "success": True,
         "data": [
@@ -976,11 +809,14 @@ def admin_list_models(db: Session = Depends(get_db)):
                 "id": m.id, "platform": m.platform, "model_name": m.model_name,
                 "model_id": m.model_id, "api_key": mask_secret(m.api_key),
                 "has_api_key": bool(m.api_key),
+                "configured": spec.configured, "is_default": spec.configured and default == m.model_name,
                 "api_base_url": m.api_base_url, "is_enabled": m.is_enabled,
                 "supports_vision": m.supports_vision, "supports_file": m.supports_file,
                 "sort_order": m.sort_order, "created_at": utc_iso(m.created_at),
             }
             for m in models
+            if model_registry.SYSTEM not in (m.platform.casefold(), m.model_name.casefold())
+            for spec in [model_registry.from_row(m)]
         ]
     }
 
@@ -988,13 +824,11 @@ def admin_list_models(db: Session = Depends(get_db)):
 @router.post("/models")
 def admin_create_model(req: ModelConfigRequest, db: Session = Depends(get_db)):
     """创建模型配置（密钥加密后落库）"""
-    existing = db.query(ModelConfig).filter(ModelConfig.model_name == req.model_name).first()
-    if existing:
-        raise HTTPException(status_code=400, detail="模型名称已存在")
+    _validate_model(db, req)
     max_order = db.query(func.max(ModelConfig.sort_order)).scalar() or 0
     model = ModelConfig(
         platform=req.platform, model_name=req.model_name, model_id=req.model_id or req.model_name,
-        api_key=encrypt_secret(req.api_key), api_base_url=req.api_base_url, is_enabled=req.is_enabled,
+        api_key=_stored_key(req.api_key), api_base_url=req.api_base_url, is_enabled=req.is_enabled,
         supports_vision=req.supports_vision, supports_file=req.supports_file,
         sort_order=max_order + 1,
     )
@@ -1007,16 +841,15 @@ def admin_create_model(req: ModelConfigRequest, db: Session = Depends(get_db)):
 @router.put("/models/{model_id}")
 def admin_update_model(model_id: int, req: ModelConfigRequest, db: Session = Depends(get_db)):
     """更新模型配置（密钥加密后落库；传空表示不改动密钥）"""
-    model = db.query(ModelConfig).filter(ModelConfig.id == model_id).first()
-    if not model:
-        raise HTTPException(status_code=404, detail="模型不存在")
+    model = _model_row(db, model_id)
+    _validate_model(db, req, model)
     model.platform = req.platform
     model.model_name = req.model_name
     model.model_id = req.model_id or req.model_name
     if req.api_key:
         # 前端拿回来的是掩码 `********`：那不是真密钥，不能拿它覆盖已存的密文
         if req.api_key != SECRET_MASK:
-            model.api_key = encrypt_secret(req.api_key)
+            model.api_key = _stored_key(req.api_key)
     model.api_base_url = req.api_base_url
     model.is_enabled = req.is_enabled
     model.supports_vision = req.supports_vision
@@ -1025,12 +858,38 @@ def admin_update_model(model_id: int, req: ModelConfigRequest, db: Session = Dep
     return {"success": True, "message": f"模型 '{req.model_name}' 已更新"}
 
 
+@router.post("/models/{model_id}/default")
+def admin_set_default_model(model_id: int, db: Session = Depends(get_db)):
+    name = _model_row(db, model_id).model_name
+    model_registry.resolve(name, db)
+    model_registry.save_setting(db, "default_model", name)
+    return {"success": True, "data": {"default_model": name}}
+
+
+@router.post("/models/{model_id}/test")
+def admin_test_model(model_id: int, db: Session = Depends(get_db)):
+    """仅由管理员显式触发一次短调用，故障时不向浏览器传递供应商错误原文。"""
+    from backend.agents.base_agent import build_llm_for
+
+    name = _model_row(db, model_id).model_name
+    spec = model_registry.resolve(name, db)
+    db.close()
+    start = time.perf_counter()
+    try:
+        reply = build_llm_for(name, temperature=0.2, max_tokens=32, timeout=15).invoke("请只回复 OK")
+        if not reply.content:
+            raise ValueError("empty response")
+    except Exception as exc:
+        logger.warning("模型连接测试失败 id={} ({})", model_id, type(exc).__name__)
+        raise HTTPException(status_code=502, detail="调用失败，请检查模型标识、地址、凭据及配额") from exc
+    return {"success": True, "data": {"model_name": name, "model_id": spec.model_id,
+                                      "elapsed_ms": round((time.perf_counter() - start) * 1000)}}
+
+
 @router.patch("/models/{model_id}/toggle")
 def admin_toggle_model(model_id: int, req: ModelToggleRequest, db: Session = Depends(get_db)):
     """切换模型启用/禁用"""
-    model = db.query(ModelConfig).filter(ModelConfig.id == model_id).first()
-    if not model:
-        raise HTTPException(status_code=404, detail="模型不存在")
+    model = _model_row(db, model_id)
     model.is_enabled = req.is_enabled
     db.commit()
     return {"success": True, "message": f"模型已{'启用' if req.is_enabled else '禁用'}"}
@@ -1039,9 +898,7 @@ def admin_toggle_model(model_id: int, req: ModelToggleRequest, db: Session = Dep
 @router.delete("/models/{model_id}")
 def admin_delete_model(model_id: int, db: Session = Depends(get_db)):
     """删除模型配置"""
-    model = db.query(ModelConfig).filter(ModelConfig.id == model_id).first()
-    if not model:
-        raise HTTPException(status_code=404, detail="模型不存在")
+    model = _model_row(db, model_id)
     db.delete(model)
     db.commit()
     return {"success": True, "message": "模型已删除"}
@@ -1055,20 +912,35 @@ def admin_delete_model(model_id: int, db: Session = Depends(get_db)):
 class PromptUpdateRequest(BaseModel):
     prompt_content: str
     change_log: Optional[str] = None
-    step_name: Optional[str] = None
-    indicator_level: Optional[int] = None
-    parent_indicator: Optional[str] = None
-    dimension: Optional[str] = None
+    step_name: Optional[str] = Field(default=None, max_length=100)
+    indicator_level: Optional[int] = Field(default=None, ge=1, le=3)
+    parent_indicator: Optional[str] = Field(default=None, max_length=200)
+    dimension: Optional[str] = Field(default=None, max_length=50)
+    expected_version: Optional[int] = Field(default=None, ge=1)
 
 
-class GranularPromptRequest(BaseModel):
-    step_number: int
-    step_name: str
-    prompt_content: str
-    indicator_level: Optional[int] = None          # 1/2/3 级指标
-    parent_indicator: Optional[str] = None          # 所属上级指标
-    dimension: Optional[str] = None                 # 决策/过程/产出/效益
-    change_log: Optional[str] = None
+class GranularPromptRequest(PromptUpdateRequest):
+    step_number: int = Field(ge=0, le=14)
+    step_name: str = Field(min_length=1, max_length=100)
+
+
+def _check_prompt_input(req: PromptUpdateRequest):
+    if not req.prompt_content.strip():
+        raise HTTPException(status_code=400, detail="提示词内容不能为空")
+    if req.step_name is not None and not req.step_name.strip():
+        raise HTTPException(status_code=400, detail="步骤名称不能为空")
+    req.parent_indicator = (req.parent_indicator or "").strip() or None
+    req.dimension = (req.dimension or "").strip() or None
+
+
+def _prompt_for_edit(db: Session, prompt_id: int, expected_version: Optional[int] = None):
+    prompt = (db.query(PromptTemplate).filter(PromptTemplate.id == prompt_id)
+              .populate_existing().with_for_update().first())
+    if not prompt:
+        raise HTTPException(status_code=404, detail="提示词不存在")
+    if expected_version is not None and prompt.version != expected_version:
+        raise HTTPException(status_code=409, detail="提示词已被更新，请刷新并核对最新版本后再保存")
+    return prompt
 
 
 @router.get("/prompts")
@@ -1080,6 +952,7 @@ def admin_list_prompts(
     db: Session = Depends(get_db),
 ):
     """获取所有提示词模板（支持按步骤/指标层级/维度筛选）"""
+    from backend.agents.prompts.runtime import active_templates, default_content, effective_content, is_scoped
     q = db.query(PromptTemplate)
     if step_number is not None:
         q = q.filter(PromptTemplate.step_number == step_number)
@@ -1095,12 +968,16 @@ def admin_list_prompts(
         func.coalesce(PromptTemplate.indicator_level, 0),
         PromptTemplate.id,
     ).all()
+    active = active_templates(prompts)
     return {
         "success": True,
         "data": [
             {
                 "id": p.id, "step_number": p.step_number, "step_name": p.step_name,
-                "prompt_content": p.prompt_content, "version": p.version,
+                "prompt_content": effective_content(p), "version": p.version,
+                "scope": "indicator" if is_scoped(p) else "step",
+                "active": ((bool((p.prompt_content or "").strip()) and p.prompt_content != default_content(p.step_number))
+                           if is_scoped(p) else active.get(p.step_number) == p.id),
                 "indicator_level": p.indicator_level,
                 "parent_indicator": p.parent_indicator,
                 "dimension": p.dimension,
@@ -1120,9 +997,10 @@ def admin_create_granular_prompt(
     admin: User = Depends(get_admin_user),
 ):
     """创建细粒度提示词（含指标层级/维度信息）"""
+    _check_prompt_input(req)
     prompt = PromptTemplate(
         step_number=req.step_number,
-        step_name=req.step_name,
+        step_name=req.step_name.strip(),
         prompt_content=req.prompt_content,
         indicator_level=req.indicator_level,
         parent_indicator=req.parent_indicator,
@@ -1133,12 +1011,12 @@ def admin_create_granular_prompt(
         change_log=req.change_log or "管理员创建",
     )
     db.add(prompt)
-    db.commit()
-    db.refresh(prompt)
+    db.flush()
     # 新建的提示词也留一份 v1 快照，历史从第一天就是完整的
     _snapshot_prompt(db, prompt, version=prompt.version, change_log=prompt.change_log,
                      modified_by=admin.id)
     db.commit()
+    _invalidate_prompt_cache()
     _log_operation(db, admin.id, admin.username, "create_granular_prompt",
                    resource_type="prompt", resource_id=str(prompt.id),
                    detail=f"创建提示词 step={req.step_number} name={req.step_name}")
@@ -1153,11 +1031,13 @@ def admin_update_granular_prompt(
     admin: User = Depends(get_admin_user),
 ):
     """更新细粒度提示词"""
-    prompt = db.query(PromptTemplate).filter(PromptTemplate.id == prompt_id).first()
-    if not prompt:
-        raise HTTPException(status_code=404, detail="提示词不存在")
+    _check_prompt_input(req)
+    prompt = _prompt_for_edit(db, prompt_id, req.expected_version)
+    if prompt.is_system:
+        raise HTTPException(status_code=400, detail="系统通用模板不可改为细粒度模板")
+    _ensure_prompt_baseline(db, prompt)
     prompt.step_number = req.step_number
-    prompt.step_name = req.step_name
+    prompt.step_name = req.step_name.strip()
     prompt.prompt_content = req.prompt_content
     prompt.indicator_level = req.indicator_level
     prompt.parent_indicator = req.parent_indicator
@@ -1166,11 +1046,13 @@ def admin_update_granular_prompt(
     prompt.modified_by = admin.id
     prompt.change_log = req.change_log or "管理员更新"
     prompt.updated_at = utcnow()
+    _snapshot_prompt(db, prompt, version=prompt.version, change_log=prompt.change_log, modified_by=admin.id)
     db.commit()
+    _invalidate_prompt_cache()
     _log_operation(db, admin.id, admin.username, "update_granular_prompt",
                    resource_type="prompt", resource_id=str(prompt_id),
                    detail=f"更新提示词 v{prompt.version}")
-    return {"success": True, "message": f"提示词 v{prompt.version} 已更新"}
+    return {"success": True, "message": f"提示词 v{prompt.version} 已更新", "data": {"version": prompt.version}}
 
 
 @router.get("/prompts/defaults")
@@ -1192,6 +1074,7 @@ def admin_get_default_prompts():
 @router.get("/prompts/{prompt_id}")
 def admin_get_prompt(prompt_id: int, db: Session = Depends(get_db)):
     """获取单个提示词详情"""
+    from backend.agents.prompts.runtime import effective_content, is_scoped
     prompt = db.query(PromptTemplate).filter(PromptTemplate.id == prompt_id).first()
     if not prompt:
         raise HTTPException(status_code=404, detail="提示词不存在")
@@ -1199,7 +1082,10 @@ def admin_get_prompt(prompt_id: int, db: Session = Depends(get_db)):
         "success": True,
         "data": {
             "id": prompt.id, "step_number": prompt.step_number,
-            "step_name": prompt.step_name, "prompt_content": prompt.prompt_content,
+            "step_name": prompt.step_name, "prompt_content": effective_content(prompt),
+            "scope": "indicator" if is_scoped(prompt) else "step",
+            "indicator_level": prompt.indicator_level, "dimension": prompt.dimension,
+            "parent_indicator": prompt.parent_indicator, "is_system": prompt.is_system,
             "version": prompt.version, "modified_by": prompt.modified_by,
             "change_log": prompt.change_log,
             "updated_at": utc_iso(prompt.updated_at),
@@ -1208,49 +1094,20 @@ def admin_get_prompt(prompt_id: int, db: Session = Depends(get_db)):
 
 
 # ── 提示词版本历史 ─────────────────────────────────────
-# `prompt_templates` 只存「当前内容」，改坏了就只剩「重置为系统默认」一条路。
-# 下面两个小函数负责在每次写入前后打点，让回滚和对比成为可能。
 
-def _snapshot_prompt(db: Session, prompt: PromptTemplate, *, version: int,
-                     change_log: str, modified_by: Optional[int]) -> None:
-    """把 prompt 的**当前**内容追加进历史。调用方负责 commit。"""
-    db.add(PromptVersion(
-        prompt_id=prompt.id,
-        version=version,
-        prompt_content=prompt.prompt_content,
-        change_log=change_log,
-        modified_by=modified_by,
-    ))
+def _snapshot_prompt(db: Session, prompt: PromptTemplate, **kwargs):
+    from backend.agents.prompts.prompt_manager import snapshot_prompt
+    snapshot_prompt(db, prompt, **kwargs)
 
 
-def _ensure_prompt_baseline(db: Session, prompt: PromptTemplate) -> None:
-    """首次改动前，先把「改动前的那一版」存进去。
-
-    不然历史里永远缺最早的内容：用户改坏之后想回到第一次保存前的样子，无从下手。
-    """
-    exists = db.query(PromptVersion.id).filter(PromptVersion.prompt_id == prompt.id).first()
-    if exists or prompt.prompt_content is None:
-        return
-    db.add(PromptVersion(
-        prompt_id=prompt.id,
-        version=prompt.version or 1,
-        prompt_content=prompt.prompt_content,
-        change_log="（历史起点）首次改动前的原始内容",
-        modified_by=prompt.modified_by,
-    ))
+def _ensure_prompt_baseline(db: Session, prompt: PromptTemplate):
+    from backend.agents.prompts.prompt_manager import ensure_prompt_baseline
+    ensure_prompt_baseline(db, prompt)
 
 
 def _invalidate_prompt_cache() -> None:
-    """让进程内的提示词缓存立刻作废。
-
-    PromptManager 是单例 + 60 秒 TTL 缓存：改完 / 回滚完如果不清，工作流还会拿
-    旧内容跑一分钟。「回滚」这种救火操作，等一分钟等于没用。
-    """
-    try:
-        from backend.agents.prompts.prompt_manager import get_prompt_manager
-        get_prompt_manager().clear_cache()
-    except Exception as e:  # noqa: BLE001 缓存清不掉不该让保存失败
-        logger.warning("清理提示词缓存失败: {}", str(e))
+    from backend.agents.prompts.prompt_manager import get_prompt_manager
+    get_prompt_manager().clear_cache()
 
 
 @router.put("/prompts/{prompt_id}")
@@ -1260,14 +1117,16 @@ def admin_update_prompt(
     admin: User = Depends(get_admin_user),
 ):
     """更新提示词（自动版本递增 + 变更日志 + 历史快照）"""
-    prompt = db.query(PromptTemplate).filter(PromptTemplate.id == prompt_id).first()
-    if not prompt:
-        raise HTTPException(status_code=404, detail="提示词不存在")
-    if not (req.prompt_content or "").strip():
-        raise HTTPException(status_code=400, detail="提示词内容不能为空")
-
+    scope_fields = req.model_fields_set & {"indicator_level", "parent_indicator", "dimension"}
+    _check_prompt_input(req)
+    prompt = _prompt_for_edit(db, prompt_id, req.expected_version)
+    if prompt.is_system and any(getattr(req, field) for field in scope_fields):
+        raise HTTPException(status_code=400, detail="系统通用模板不可改为细粒度模板")
     _ensure_prompt_baseline(db, prompt)
-
+    for field in scope_fields:
+        setattr(prompt, field, getattr(req, field))
+    if req.step_name:
+        prompt.step_name = req.step_name.strip()
     prompt.prompt_content = req.prompt_content
     prompt.version = (prompt.version or 0) + 1
     prompt.modified_by = admin.id
@@ -1277,7 +1136,7 @@ def admin_update_prompt(
                      change_log=prompt.change_log, modified_by=admin.id)
     db.commit()
     _invalidate_prompt_cache()
-    return {"success": True, "message": f"提示词 v{prompt.version} 已更新"}
+    return {"success": True, "message": f"提示词 v{prompt.version} 已更新", "data": {"version": prompt.version}}
 
 
 @router.get("/prompts/{prompt_id}/versions")
@@ -1371,11 +1230,10 @@ def admin_rollback_prompt(
     version: int,
     db: Session = Depends(get_db),
     admin: User = Depends(get_admin_user),
+    expected_version: Optional[int] = Query(default=None, ge=1),
 ):
     """回滚到某一版：把内容写回当前行，并作为新版本追加（历史不丢）"""
-    prompt = db.query(PromptTemplate).filter(PromptTemplate.id == prompt_id).first()
-    if not prompt:
-        raise HTTPException(status_code=404, detail="提示词不存在")
+    prompt = _prompt_for_edit(db, prompt_id, expected_version)
 
     row = (
         db.query(PromptVersion)
@@ -1412,7 +1270,12 @@ def admin_rollback_prompt(
 
 
 @router.post("/prompts/{prompt_id}/reset")
-def admin_reset_prompt(prompt_id: int, db: Session = Depends(get_db), admin: User = Depends(get_admin_user)):
+def admin_reset_prompt(
+    prompt_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(get_admin_user),
+    expected_version: Optional[int] = Query(default=None, ge=1),
+):
     """重置提示词为系统默认。
 
     默认提示词的唯一来源是 `default_prompts.PromptTemplateFactory`
@@ -1421,9 +1284,7 @@ def admin_reset_prompt(prompt_id: int, db: Session = Depends(get_db), admin: Use
     """
     from backend.agents.prompts.default_prompts import get_all_default_prompts_as_dict
 
-    prompt = db.query(PromptTemplate).filter(PromptTemplate.id == prompt_id).first()
-    if not prompt:
-        raise HTTPException(status_code=404, detail="提示词不存在")
+    prompt = _prompt_for_edit(db, prompt_id, expected_version)
 
     default_data = get_all_default_prompts_as_dict().get(prompt.step_number) or {}
     if not default_data.get("system_prompt") and not default_data.get("human_prompt"):
@@ -1451,24 +1312,25 @@ def admin_delete_prompt(
     prompt_id: int,
     db: Session = Depends(get_db),
     admin: User = Depends(get_admin_user),
+    expected_version: Optional[int] = Query(default=None, ge=1),
 ):
     """删除提示词（系统默认提示词不可删除）"""
-    prompt = db.query(PromptTemplate).filter(PromptTemplate.id == prompt_id).first()
-    if not prompt:
-        raise HTTPException(status_code=404, detail="提示词不存在")
+    prompt = _prompt_for_edit(db, prompt_id, expected_version)
     if prompt.is_system:
         raise HTTPException(status_code=403, detail="系统默认提示词不可删除")
     step_name = prompt.step_name
-    _log_operation(
-        db, admin.id, admin.username, "delete_prompt",
-        resource_type="prompt", resource_id=str(prompt_id),
-        detail=f"删除提示词 step={prompt.step_number} name={step_name}",
-    )
+    step_number = prompt.step_number
     # 历史快照没有 ORM 关系（PromptVersion 不挂在 PromptTemplate 上），
     # 不显式删就会撞 prompt_versions.prompt_id 外键，删除直接 500。
     db.query(PromptVersion).filter(PromptVersion.prompt_id == prompt_id).delete(synchronize_session=False)
     db.delete(prompt)
     db.commit()
+    _invalidate_prompt_cache()
+    _log_operation(
+        db, admin.id, admin.username, "delete_prompt",
+        resource_type="prompt", resource_id=str(prompt_id),
+        detail=f"删除提示词 step={step_number} name={step_name}",
+    )
     return {"success": True, "message": f"提示词「{step_name}」已删除"}
 
 
@@ -1483,6 +1345,7 @@ class KnowledgeBaseRequest(BaseModel):
     category: Optional[str] = None
     step_number: Optional[int] = None
     indicator_level: Optional[int] = None
+    parent_indicator: Optional[str] = Field(default=None, max_length=200)
     is_active: bool = True
 
 
@@ -1492,14 +1355,17 @@ def admin_list_knowledge(
     page_size: int = Query(20, ge=1, le=100),
     step_number: Optional[int] = None,
     category: Optional[str] = None,
+    parent_indicator: Optional[str] = None,
     db: Session = Depends(get_db),
 ):
-    """获取知识库列表（分页 + 按步骤/分类筛选）"""
+    """按步骤、分类和上级指标组合筛选知识库。"""
     q = db.query(KnowledgeBase)
     if step_number is not None:
         q = q.filter(KnowledgeBase.step_number == step_number)
     if category:
         q = q.filter(KnowledgeBase.category == category)
+    if parent_indicator and parent_indicator.strip():
+        q = q.filter(KnowledgeBase.parent_indicator == parent_indicator.strip())
     total = q.count()
     items = q.order_by(KnowledgeBase.step_number, KnowledgeBase.created_at.desc()).offset(
         (page - 1) * page_size
@@ -1512,6 +1378,7 @@ def admin_list_knowledge(
                 {
                     "id": k.id, "name": k.name, "category": k.category,
                     "step_number": k.step_number, "indicator_level": k.indicator_level,
+                    "parent_indicator": k.parent_indicator,
                     "content": k.content[:200] + "..." if len(k.content) > 200 else k.content,
                     "is_active": k.is_active,
                     "updated_at": utc_iso(k.updated_at),
@@ -1522,18 +1389,36 @@ def admin_list_knowledge(
     }
 
 
+def _knowledge_entry(db: Session, kb_id: int) -> KnowledgeBase:
+    kb = db.get(KnowledgeBase, kb_id)
+    if not kb:
+        raise HTTPException(status_code=404, detail="知识库条目不存在")
+    return kb
+
+
+def _apply_knowledge(kb: KnowledgeBase, req: KnowledgeBaseRequest) -> None:
+    kb.name = req.name
+    kb.content = req.content
+    kb.category = req.category
+    kb.step_number = req.step_number
+    kb.indicator_level = req.indicator_level
+    kb.is_active = req.is_active
+    # 旧客户端没有上级指标字段。只有显式发送空值才解除关联。
+    if "parent_indicator" in req.model_fields_set:
+        kb.parent_indicator = (req.parent_indicator or "").strip() or None
+
+
 @router.get("/knowledge/{kb_id}")
 def admin_get_knowledge(kb_id: int, db: Session = Depends(get_db)):
     """获取知识库单条详情"""
-    kb = db.query(KnowledgeBase).filter(KnowledgeBase.id == kb_id).first()
-    if not kb:
-        raise HTTPException(status_code=404, detail="知识库条目不存在")
+    kb = _knowledge_entry(db, kb_id)
     return {
         "success": True,
         "data": {
             "id": kb.id, "name": kb.name, "content": kb.content,
             "category": kb.category, "step_number": kb.step_number,
-            "indicator_level": kb.indicator_level, "is_active": kb.is_active,
+            "indicator_level": kb.indicator_level, "parent_indicator": kb.parent_indicator,
+            "is_active": kb.is_active,
             "updated_at": utc_iso(kb.updated_at),
         }
     }
@@ -1542,11 +1427,8 @@ def admin_get_knowledge(kb_id: int, db: Session = Depends(get_db)):
 @router.post("/knowledge")
 def admin_create_knowledge(req: KnowledgeBaseRequest, db: Session = Depends(get_db)):
     """创建知识库条目"""
-    kb = KnowledgeBase(
-        name=req.name, content=req.content, category=req.category,
-        step_number=req.step_number, indicator_level=req.indicator_level,
-        is_active=req.is_active,
-    )
+    kb = KnowledgeBase()
+    _apply_knowledge(kb, req)
     db.add(kb)
     db.commit()
     db.refresh(kb)
@@ -1556,15 +1438,7 @@ def admin_create_knowledge(req: KnowledgeBaseRequest, db: Session = Depends(get_
 @router.put("/knowledge/{kb_id}")
 def admin_update_knowledge(kb_id: int, req: KnowledgeBaseRequest, db: Session = Depends(get_db)):
     """更新知识库条目"""
-    kb = db.query(KnowledgeBase).filter(KnowledgeBase.id == kb_id).first()
-    if not kb:
-        raise HTTPException(status_code=404, detail="知识库条目不存在")
-    kb.name = req.name
-    kb.content = req.content
-    kb.category = req.category
-    kb.step_number = req.step_number
-    kb.indicator_level = req.indicator_level
-    kb.is_active = req.is_active
+    _apply_knowledge(_knowledge_entry(db, kb_id), req)
     db.commit()
     return {"success": True, "message": "知识库条目已更新"}
 
@@ -1572,10 +1446,7 @@ def admin_update_knowledge(kb_id: int, req: KnowledgeBaseRequest, db: Session = 
 @router.delete("/knowledge/{kb_id}")
 def admin_delete_knowledge(kb_id: int, db: Session = Depends(get_db)):
     """删除知识库条目"""
-    kb = db.query(KnowledgeBase).filter(KnowledgeBase.id == kb_id).first()
-    if not kb:
-        raise HTTPException(status_code=404, detail="知识库条目不存在")
-    db.delete(kb)
+    db.delete(_knowledge_entry(db, kb_id))
     db.commit()
     return {"success": True, "message": "知识库条目已删除"}
 
@@ -1591,8 +1462,8 @@ class AIChatToggleRequest(BaseModel):
 
 class RatingThresholdRequest(BaseModel):
     excellent: float = 90.0
-    good: float = 75.0
-    pass_: float = 60.0
+    good: float = 80.0
+    pass_: float = Field(60.0, validation_alias=AliasChoices("pass", "pass_"))
 
 
 @router.get("/settings")
@@ -1600,7 +1471,7 @@ def admin_get_settings(db: Session = Depends(get_db)):
     """获取系统设置"""
     cfg = db.query(ModelConfig).filter(ModelConfig.platform == "system_config").first()
     ai_chat_enabled = True
-    rating_thresholds = {"excellent": 90.0, "good": 75.0, "pass": 60.0}
+    rating_thresholds = {"excellent": 90.0, "good": 80.0, "pass": 60.0}
     fallback_models = []
     if cfg and cfg.api_base_url:
         try:
@@ -1625,19 +1496,6 @@ class FallbackModelsRequest(BaseModel):
     models: list[str] = []
 
 
-def _system_config_row(db: Session) -> ModelConfig:
-    """取（或建）`platform="system_config"` 那一行。
-
-    设置都塞在 `api_base_url` 的 JSON 里 —— 沿用项目已有约定，不新增列。
-    """
-    cfg = db.query(ModelConfig).filter(ModelConfig.platform == "system_config").first()
-    if cfg is None:
-        cfg = ModelConfig(platform="system_config", model_name="system_config",
-                          api_base_url="{}")
-        db.add(cfg)
-    return cfg
-
-
 @router.post("/settings/fallback-models")
 def admin_set_fallback_models(req: FallbackModelsRequest, db: Session = Depends(get_db)):
     """设置降级链的备选模型（按顺序，最多 2 个）。
@@ -1652,16 +1510,7 @@ def admin_set_fallback_models(req: FallbackModelsRequest, db: Session = Depends(
             cleaned.append(text)
     if len(cleaned) > 2:
         raise HTTPException(status_code=400, detail="备选模型最多 2 个")
-    cfg = _system_config_row(db)
-    current = {}
-    if cfg.api_base_url:
-        try:
-            current = json.loads(cfg.api_base_url)
-        except Exception:
-            current = {}
-    current["fallback_models"] = cleaned
-    cfg.api_base_url = json.dumps(current, ensure_ascii=False)
-    db.commit()
+    model_registry.save_setting(db, "fallback_models", cleaned)
     message = ("备选模型已设置为：" + " → ".join(cleaned)) if cleaned else "备选模型已清空（降级关闭）"
     return {"success": True, "data": {"fallback_models": cleaned}, "message": message}
 
@@ -1669,41 +1518,20 @@ def admin_set_fallback_models(req: FallbackModelsRequest, db: Session = Depends(
 @router.post("/settings/ai-chat-toggle")
 def admin_toggle_ai_chat(req: AIChatToggleRequest, db: Session = Depends(get_db)):
     """切换AI聊天功能开关"""
-    cfg = db.query(ModelConfig).filter(ModelConfig.platform == "system_config").first()
-    current = {"ai_chat_enabled": True, "rating_thresholds": {"excellent": 90.0, "good": 75.0, "pass": 60.0}}
-    if cfg and cfg.api_base_url:
-        try:
-            current = json.loads(cfg.api_base_url)
-        except Exception:
-            pass
-    current["ai_chat_enabled"] = req.ai_chat_enabled
-    if not cfg:
-        cfg = ModelConfig(platform="system_config", model_name="system_config", api_base_url=json.dumps(current))
-        db.add(cfg)
-    else:
-        cfg.api_base_url = json.dumps(current)
-    db.commit()
+    model_registry.save_setting(db, "ai_chat_enabled", req.ai_chat_enabled)
     return {"success": True, "message": f"AI聊天已{'启用' if req.ai_chat_enabled else '禁用'}"}
 
 
 @router.post("/settings/rating-thresholds")
 def admin_set_rating_thresholds(req: RatingThresholdRequest, db: Session = Depends(get_db)):
     """设置评分等级阈值"""
-    cfg = db.query(ModelConfig).filter(ModelConfig.platform == "system_config").first()
-    current = {"ai_chat_enabled": True, "rating_thresholds": {"excellent": 90.0, "good": 75.0, "pass": 60.0}}
-    if cfg and cfg.api_base_url:
-        try:
-            current = json.loads(cfg.api_base_url)
-        except Exception:
-            pass
-    current["rating_thresholds"] = {"excellent": req.excellent, "good": req.good, "pass": req.pass_}
-    if not cfg:
-        cfg = ModelConfig(platform="system_config", model_name="system_config", api_base_url=json.dumps(current))
-        db.add(cfg)
-    else:
-        cfg.api_base_url = json.dumps(current)
-    db.commit()
-    return {"success": True, "message": "评分阈值已更新", "data": current["rating_thresholds"]}
+    thresholds = {"excellent": req.excellent, "good": req.good, "pass": req.pass_}
+    try:
+        scoring.normalize_thresholds(thresholds)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    model_registry.save_setting(db, "rating_thresholds", thresholds)
+    return {"success": True, "message": "评分阈值已更新", "data": thresholds}
 
 
 # ═══════════════════════════════════════════════════════
@@ -1736,13 +1564,8 @@ def admin_token_stats(db: Session = Depends(get_db)):
         User.username, User.tokens_used, User.id
     ).filter(User.tokens_used > 0).order_by(User.tokens_used.desc()).limit(10).all()
 
-    # 图表按「北京日」分桶：库里存的是 UTC，MySQL 上先加 8 小时再取日期。
-    # 非 MySQL（单测用的 SQLite）退回 UTC 日 —— 只影响柱子的边界，不影响上面的总数。
-    bind = db.get_bind()
-    if bind is not None and bind.dialect.name == "mysql":
-        day_expr = func.date(func.date_add(TokenUsage.created_at, text("INTERVAL 8 HOUR")))
-    else:
-        day_expr = func.date(TokenUsage.created_at)
+    from backend.services.token_service import local_usage_date
+    day_expr = local_usage_date(db, TokenUsage.created_at)
 
     daily_trend = db.query(
         day_expr.label("date"),
@@ -2078,15 +1901,8 @@ def admin_update_granular_knowledge(
     admin: User = Depends(get_admin_user),
 ):
     """更新知识库条目（含 parent_indicator 字段）"""
-    kb = db.query(KnowledgeBase).filter(KnowledgeBase.id == kb_id).first()
-    if not kb:
-        raise HTTPException(status_code=404, detail="知识库条目不存在")
-    kb.name = req.name
-    kb.content = req.content
-    kb.category = req.category
-    kb.step_number = req.step_number
-    kb.indicator_level = req.indicator_level
-    kb.is_active = req.is_active
+    kb = _knowledge_entry(db, kb_id)
+    _apply_knowledge(kb, req)
     kb.updated_at = utcnow()
     db.commit()
     _log_operation(db, admin.id, admin.username, "update_granular_knowledge",
@@ -2132,7 +1948,8 @@ def admin_get_step_config(db: Session = Depends(get_db)):
 
 
 class CleanupRequest(BaseModel):
-    retention_days: Optional[int] = None
+    retention_days: int | None = Field(default=None, strict=True, ge=1, le=365)
+    plan_id: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
 
 
 @router.get("/cleanup/preview")
@@ -2141,7 +1958,6 @@ def admin_cleanup_preview(
     db: Session = Depends(get_db),
 ):
     """预览即将被清理的数据量（不执行删除）"""
-    from backend.services.cleanup_service import CleanupService
     return {"success": True, "data": CleanupService.get_cleanup_preview(db, retention_days)}
 
 
@@ -2152,14 +1968,20 @@ def admin_execute_cleanup(
     admin: User = Depends(get_admin_user),
 ):
     """手动执行数据清理"""
-    from backend.services.cleanup_service import CleanupService
-    result = CleanupService.cleanup_expired_files(db, req.retention_days)
+    try:
+        result = CleanupService.cleanup_expired_files(db, req.retention_days, plan_id=req.plan_id)
+    except RetentionPlanChanged as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not result["committed"]:
+        raise HTTPException(status_code=500, detail=result["errors"][0])
     _log_operation(
         db, admin.id, admin.username, "execute_cleanup",
         resource_type="system",
-        detail=f"执行清理: 删除{result['deleted_files']}文件, 释放{result['freed_disk_bytes']/1024/1024:.2f}MB",
+        detail=(f"保留 {result['retention_days']} 天，清理 {result['deleted_sessions']} 条工作流，"
+                f"删除 {result['deleted_files']} 个文件，异常 {len(result['errors'])} 项"),
     )
-    return {"success": True, "data": result}
+    message = "数据库已清理，部分文件或缓存需人工检查" if result["errors"] else "清理完成"
+    return {"success": True, "message": message, "data": result}
 
 
 @router.post("/cleanup/fix-failed")
@@ -2169,7 +1991,6 @@ def admin_cleanup_stuck_workflows(
     admin: User = Depends(get_admin_user),
 ):
     """清理卡住的失败工作流"""
-    from backend.services.cleanup_service import CleanupService
     count = CleanupService.cleanup_failed_workflows(db, max_age_hours)
     _log_operation(
         db, admin.id, admin.username, "cleanup_stuck_workflows",
@@ -2371,10 +2192,10 @@ def admin_system_health(db: Session = Depends(get_db)):
     from backend.config import settings
 
     providers = {
-        "DeepSeek": bool(settings.DEEPSEEK_API_KEY),
-        "阿里云百炼": bool(settings.DASHSCOPE_API_KEY),
-        "OpenAI": bool(settings.OPENAI_API_KEY),
-        "Anthropic": bool(settings.ANTHROPIC_API_KEY),
+        "DeepSeek": model_registry.key_present(settings.DEEPSEEK_API_KEY),
+        "阿里云百炼": model_registry.key_present(settings.DASHSCOPE_API_KEY),
+        "OpenAI": model_registry.key_present(settings.OPENAI_API_KEY),
+        "Anthropic": model_registry.key_present(settings.ANTHROPIC_API_KEY),
     }
     enabled_models = db.query(ModelConfig).filter(
         ModelConfig.is_enabled.is_(True), ModelConfig.platform != "system_config"
@@ -2398,23 +2219,27 @@ def admin_system_health(db: Session = Depends(get_db)):
             saved = {}
     fallback = saved.get("fallback_models") or []
 
-    has_any_key = any(providers.values())
+    runtime = model_registry.available(db)
+    configured = [m["model"] for m in runtime["models"]]
+    has_any_key = any(providers.values()) or bool(configured)
     db_model_names = [m.model_name for m in enabled_models]
     usable_models = sorted(set(env_models) | set(db_model_names))
-    llm_level = "ok" if (has_any_key and usable_models) else ("warn" if has_any_key else "down")
+    llm_level = "ok" if set(configured).intersection(usable_models) else ("warn" if has_any_key else "down")
     checks.append({
         "key": "llm", "label": "LLM 配置", "level": llm_level,
         "summary": (
-            f"默认 {settings.DEFAULT_MODEL} · 可用 {len(usable_models)} 个模型 · "
+            f"默认 {runtime['default_model'] or '未配置'} · 名录可用 {len(usable_models)} 个模型 · "
+            f"含内置项已配置 {len(configured)} 个 · "
             f"降级链 {len(fallback)} 个"
         ),
         "detail": {
             "providers": providers,
-            "default_model": settings.DEFAULT_MODEL,
+            "default_model": runtime["default_model"],
+            "configured_models": configured,
             "fallback_models": fallback,
             "env_models": env_models,
             "db_models": db_model_names,
-            "note": "只反映配置是否齐全，不代表 Key 有效；真要验活请跑一次工作流",
+            "note": "这里只检查配置。实际连通性可在模型管理中手动测试。",
         },
     })
 
@@ -2759,6 +2584,7 @@ class KnowledgeBulkItem(BaseModel):
     category: Optional[str] = None
     step_number: Optional[int] = None
     indicator_level: Optional[int] = None
+    parent_indicator: Optional[str] = None
     is_active: bool = True
 
 
@@ -2792,6 +2618,7 @@ def admin_bulk_import_knowledge(
     for index, item in enumerate(req.items, start=1):
         name = (item.name or "").strip()
         content = (item.content or "").strip()
+        parent = (item.parent_indicator or "").strip() or None
         if not name:
             failed.append({"row": index, "name": "", "error": "名称为空"})
             continue
@@ -2804,6 +2631,9 @@ def admin_bulk_import_knowledge(
         if item.indicator_level is not None and not (1 <= item.indicator_level <= 3):
             failed.append({"row": index, "name": name, "error": "指标层级需在 1-3 之间"})
             continue
+        if parent and len(parent) > 200:
+            failed.append({"row": index, "name": name, "error": "上级指标不能超过 200 字"})
+            continue
         if name in existing:
             skipped += 1
             continue
@@ -2814,6 +2644,7 @@ def admin_bulk_import_knowledge(
             category=(item.category or "").strip() or None,
             step_number=item.step_number,
             indicator_level=item.indicator_level,
+            parent_indicator=parent,
             is_active=bool(item.is_active),
         ))
         existing.add(name)

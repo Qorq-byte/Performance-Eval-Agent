@@ -4,121 +4,110 @@
     let sessionId = '';
     let originalReport = '';
     let isModified = false;
-    const API = '/api/agent';
-    function authFetch(url, options = {}) {
-        const headers = new Headers(options.headers);
-        const token = sessionStorage.getItem('token') || localStorage.getItem('token');
-        if (token) headers.set('Authorization', 'Bearer ' + token);
-        return fetch(url, { ...options, headers });
-    }
+    const API = '/api/agent/workflow';
+    let revision;
+    let reportReady = false;
+    let loading = false;
+    let saving = false;
+    let exporting = false;
+    let conflict = false;
+    let reviewSteps = [];
+    let latestServer = null;
+    let reportLoad = 0;
 
     document.addEventListener('DOMContentLoaded', () => {
-        lucide.createIcons();
-
-        const params = new URLSearchParams(window.location.search);
-        sessionId = params.get('session') || '';
-
-        if (sessionId) {
-            loadReport();
-        } else {
-            document.getElementById('editor').value = '';
-            document.getElementById('editor').placeholder = '未提供 session ID。请从工作流页面跳转至此，或在URL添加 ?session=xxx';
-        }
-
+        sessionId = new URLSearchParams(window.location.search).get('session') || '';
+        loadReport();
         document.getElementById('editor').addEventListener('input', () => {
-            isModified = document.getElementById('editor').value !== originalReport;
-            document.getElementById('modified-badge').style.display = isModified ? 'inline-block' : 'none';
+            updateModified();
             debouncedPreview();
         });
-
-        // Keyboard shortcut: Ctrl+S to save
         document.addEventListener('keydown', e => {
-            if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
                 e.preventDefault();
                 saveReport();
             }
         });
+        window.addEventListener('beforeunload', e => {
+            if (!isModified) return;
+            e.preventDefault();
+            e.returnValue = '';
+        });
     });
 
+    function updateModified() {
+        isModified = document.getElementById('editor').value !== originalReport;
+        document.getElementById('modified-badge').style.display = isModified ? 'inline-block' : 'none';
+        return isModified;
+    }
+
+    function syncControls() {
+        const busy = loading || saving || exporting;
+        document.getElementById('compare-report').hidden = !conflict;
+        document.getElementById('compare-report').disabled = busy;
+        document.getElementById('editor').readOnly = !reportReady || loading || exporting;
+        document.querySelectorAll('[data-edit]').forEach(btn => { btn.disabled = !reportReady || busy; });
+        document.querySelectorAll('[data-server]').forEach(btn => { btn.disabled = !reportReady || busy || conflict; });
+        document.getElementById('reload-report').disabled = busy;
+    }
+
+    function showReportStatus(text, error = false, retry = false) {
+        const status = document.getElementById('load-status');
+        status.textContent = text + (reviewSteps.length ? ' 待复核步骤为 ' + reviewSteps.join('、') + '。' : '');
+        status.dataset.error = String(error || reviewSteps.length > 0);
+        document.getElementById('reload-report').hidden = !retry;
+    }
+
+    // 正文是唯一可编辑、可保存的数据源。步骤摘要只作参考，其失败不影响正文读取。
     async function loadReport() {
-        document.getElementById('editor').placeholder = '加载中...';
-
+        const editor = document.getElementById('editor');
+        if (loading || saving || exporting) return;
+        if (!sessionId) {
+            editor.placeholder = '请从「我的报告」或工作流页打开报告';
+            showReportStatus('没有关联工作流。', true);
+            return;
+        }
+        if (updateModified() && !confirm('重新加载将替换本地修改。请先复制需要保留的内容，确定继续吗？')) return;
+        loading = true;
+        syncControls();
+        showReportStatus('正在读取报告正文…');
+        const url = API + '/' + encodeURIComponent(sessionId);
         try {
-            const resp = await authFetch(`${API}/workflow/${sessionId}/status`);
-            const data = await resp.json();
-
-            if (!data.success || !data.data) {
-                showToast('加载失败: 工作流不存在', 'error');
-                return;
+            const result = await WBApi.get(url + '/report');
+            const data = result.data;
+            if (!result.success || typeof data?.content !== 'string' || !data.content.trim()) {
+                throw new Error(result.detail || result.message || '没有可用的报告正文');
             }
-
-            // Load step results
-            const stepSummaries = data.data.step_summaries || [];
-            loadStepSections(stepSummaries);
-
-            // Try to get full report via completion state
-            // For now, use the step content previews
-            let reportContent = '';
-
-            // Fetch detailed step contents
-            // We'll use the step_results from a hypothetical complete state
-            // In production, we need a get_full_report endpoint
-            reportContent = await fetchFullReport();
-
-            if (!reportContent || reportContent.trim().length < 50) {
-                // Build from step summaries
-                reportContent = buildReportFromSteps(data.data);
-            }
-
-            originalReport = reportContent;
-            document.getElementById('editor').value = reportContent;
-            document.getElementById('editor').placeholder = '在此编辑报告内容...';
+            document.getElementById('project-title').textContent = data.project_name || '绩效评价报告';
+            editor.value = data.content;
+            originalReport = editor.value;
+            revision = data.revision;
+            reviewSteps = data.review_steps || [];
+            reportReady = true;
+            conflict = false;
+            latestServer = null;
+            document.getElementById('conflict-panel').hidden = true;
+            editor.placeholder = '在此编辑报告内容…';
+            updateModified();
             refreshPreview();
-            updateWordCount();
-            showToast('报告加载完成');
-        } catch (e) {
-            showToast('加载失败: ' + e.message, 'error');
-            document.getElementById('editor').placeholder = '加载失败，请刷新重试';
+            showReportStatus('正文已加载。导出前会先保存修改。');
+            const currentLoad = ++reportLoad;
+            WBApi.get(url + '/status', { dedupe: false }).then(res => {
+                if (currentLoad !== reportLoad) return;
+                if (!res.success) throw new Error();
+                loadStepSections(res.data?.step_summaries || []);
+            }).catch(() => {
+                if (currentLoad === reportLoad) document.getElementById('step-sections').textContent = '暂时无法读取步骤摘要。';
+            });
+        } catch (error) {
+            if (!reportReady) editor.placeholder = '正文未加载，请重试';
+            showReportStatus('加载失败，' + error.message, true, true);
+            showToast('加载失败，' + error.message, 'error');
+        } finally {
+            loading = false;
+            syncControls();
         }
     }
-
-    async function fetchFullReport() {
-        try {
-            const resp = await authFetch(`${API}/workflow/${sessionId}/report`);
-            const data = await resp.json();
-            if (data.data?.review_steps?.length) {
-                showToast('上游已修改，待复核步骤：' + data.data.review_steps.join('、'), 'error');
-            }
-            if (data.success && data.data.content) {
-                return data.data.content;
-            }
-        } catch (e) { /* ignore */ }
-        return '';
-    }
-
-    function buildReportFromSteps(data) {
-        const parts = [];
-        parts.push(`# ${data.project_name || '绩效评价报告'}\n`);
-        parts.push(`*生成时间: ${new Date().toLocaleString('zh-CN')}*\n`);
-
-        const stepNames = {
-            1:'一、资料清单', 2:'二、有效信息', 3:'三、指标体系',
-            4:'四、指标分值', 5:'五、评分标准', 6:'六、评价指标体系表',
-            7:'七、指标得分分析', 8:'八、经验做法', 9:'九、问题及原因分析',
-            10:'十、改进建议', 11:'十一、综合评价结论', 12:'十二、基本情况',
-            13:'十三、评价工作简介', 14:'十四、完整报告'
-        };
-
-        const summaries = data.step_summaries || [];
-        summaries.forEach(s => {
-            const name = stepNames[s.step_number] || `Step ${s.step_number}`;
-            parts.push(`\n## ${name}\n`);
-            parts.push(s.content_preview || '*(内容待补充)*');
-        });
-
-        return parts.join('\n');
-    }
-
     function loadStepSections(summaries) {
         const container = document.getElementById('step-sections');
         if (!summaries || !summaries.length) {
@@ -130,8 +119,8 @@
             <h4 style="font-size:0.85rem; margin-bottom:8px; color:var(--muted);">已完成步骤</h4>
             ${summaries.map(s => `
                 <div class="step-section">
-                    <h3>Step ${s.step_number} — ${s.step_name}</h3>
-                    <p style="font-size:0.8rem; color:var(--muted);">${(s.content_preview || '').substring(0,100)}...</p>
+                    <h3>步骤 ${esc(s.step_number)} · ${esc(s.step_name)}</h3>
+                    <p style="font-size:0.8rem; color:var(--muted);">${esc((s.content_preview || '').slice(0, 100))}</p>
                 </div>
             `).join('')}
         `;
@@ -154,29 +143,48 @@
             return;
         }
 
-        // Simple markdown rendering
-        preview.innerHTML = renderMarkdown(content);
+        const scroll = preview.scrollTop;
+        preview.innerHTML = renderReportMarkdown(content);
+        preview.scrollTop = scroll;
         updateWordCount();
     }
 
-    function renderMarkdown(md) {
-        let html = md
-            // Headers
-            .replace(/^### (.+)$/gm, '<h3>$1</h3>')
-            .replace(/^## (.+)$/gm, '<h2>$1</h2>')
-            .replace(/^# (.+)$/gm, '<h1>$1</h1>')
-            // Bold
-            .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-            // Italic
-            .replace(/\*(.+?)\*/g, '<em>$1</em>')
-            // Lists
-            .replace(/^- (.+)$/gm, '<li>$1</li>')
-            .replace(/^(\d+)\. (.+)$/gm, '<li>$2</li>')
-            // Line breaks
-            .replace(/\n\n/g, '</p><p>')
-            .replace(/\n/g, '<br>');
+    // 保留草稿。用户先检查服务器端更新，再决定是否以新版为基础继续编辑。
+    async function compareVersion() {
+        if (!conflict || saving || loading || exporting) return;
+        loading = true;
+        syncControls();
+        try {
+            const result = await WBApi.get(API + '/' + encodeURIComponent(sessionId) + '/report', { dedupe: false });
+            if (!result.success || !result.data?.revision || typeof result.data.content !== 'string') {
+                throw new Error('未收到服务器版本');
+            }
+            latestServer = result.data;
+            document.getElementById('server-content').textContent = latestServer.content;
+            document.getElementById('conflict-panel').hidden = false;
+            document.getElementById('server-content').focus();
+            showReportStatus('请核对服务器最新正文。编辑器中仍保留本地草稿。', true, true);
+        } catch (error) {
+            showReportStatus('读取新版本失败，' + error.message, true, true);
+        } finally {
+            loading = false;
+            syncControls();
+        }
+    }
 
-        return `<p>${html}</p>`;
+    function acceptServerBase() {
+        if (!latestServer || loading || saving || exporting) return;
+        if (!confirm('已核对服务器版本，并希望保留本地草稿继续编辑吗？下一次保存会替换上方展示的服务器版本。')) return;
+        revision = latestServer.revision;
+        originalReport = latestServer.content.replace(/\r\n?/g, '\n');
+        reviewSteps = latestServer.review_steps || [];
+        latestServer = null;
+        conflict = false;
+        document.getElementById('conflict-panel').hidden = true;
+        updateModified();
+        showReportStatus('已切换到最新版本。请检查本地草稿，再决定是否保存。');
+        syncControls();
+        document.getElementById('editor').focus();
     }
 
     function updateWordCount() {
@@ -187,31 +195,47 @@
 
     // ─── Actions ───────────────────────────────
     async function saveReport() {
-        if (!sessionId) return;
+        if (conflict) {
+            showToast('保存前请先核对当前服务器版本。', 'error');
+            return false;
+        }
+        if (!sessionId || !reportReady || loading || saving) return false;
+        if (!updateModified()) {
+            showToast('没有需要保存的改动');
+            return true;
+        }
         const content = document.getElementById('editor').value;
-        // Note: We need a save endpoint. For now, show a message.
+        if (!content.trim()) {
+            showToast('正文不能为空，已保留服务器版本', 'error');
+            return false;
+        }
+        saving = true;
+        syncControls();
         try {
-            const resp = await authFetch(`${API}/workflow/save-report`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ session_id: sessionId, content }),
-            });
-            const data = await resp.json();
-            if (data.success) {
-                showToast('✅ 报告已保存到服务器');
-                originalReport = content;
-                isModified = false;
-                document.getElementById('modified-badge').style.display = 'none';
-            } else {
-                showToast('保存失败: ' + (data.message || '未知错误'), 'error');
+            const result = await WBApi.post(API + '/save-report', { session_id: sessionId, content, revision });
+            if (!result.success || (revision && !result.data?.revision)) {
+                throw new Error(result.detail || result.message || '服务器未确认保存的版本，请刷新核对');
             }
-        } catch(e) {
-            showToast('保存失败: ' + e.message, 'error');
+            revision = result.data?.revision;
+            if (Array.isArray(result.data?.review_steps)) reviewSteps = result.data.review_steps;
+            originalReport = content;
+            const changed = updateModified();
+            showReportStatus(changed ? '保存期间有新的修改，请再次保存。' : '已保存到服务器。');
+            return !changed;
+        } catch (error) {
+            conflict = error.status === 409;
+            const message = '保存失败，' + error.message + (conflict ? '。可先比较服务器最新正文，再继续编辑。' : '');
+            showReportStatus(message, true, conflict);
+            showToast(message, 'error');
+            return false;
+        } finally {
+            saving = false;
+            syncControls();
         }
     }
-
     function resetToOriginal() {
-        if (confirm('确定恢复到原始报告吗？所有修改将丢失。')) {
+        if (!reportReady || loading || saving || exporting) return;
+        if (confirm('确定恢复到最近一次保存的正文吗？未保存的修改会丢失。')) {
             document.getElementById('editor').value = originalReport;
             isModified = false;
             document.getElementById('modified-badge').style.display = 'none';
@@ -221,6 +245,7 @@
     }
 
     function insertTemplate() {
+        if (!reportReady || loading || saving || exporting) return;
         const template = `\n## 模块标题\n\n### 1. 分项标题\n\n主要内容描述...\n\n* 要点一\n* 要点二\n* 要点三\n`;
         const editor = document.getElementById('editor');
         const start = editor.selectionStart;
@@ -229,46 +254,28 @@
         editor.value = text.substring(0, start) + template + text.substring(end);
         editor.focus();
         editor.selectionStart = editor.selectionEnd = start + template.length;
+        updateModified();
         refreshPreview();
     }
 
-    /* 导出闸门（批次 26）：报告有缺章/步骤没跑完时后端返回 409 + X-Export-Blocked。
-       问一次「仍要导出」，确认后带 force 重导 —— 否则缺一章就彻底导不出去。 */
-    async function exportWithForce(url, payload) {
-        const post = (body) => authFetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
-        });
-        let resp = await post(payload);
-        if (resp.status === 409 && resp.headers.get('X-Export-Blocked') === '1') {
-            const blocked = await resp.json();
-            const ok = confirm((blocked.detail || '报告还不能导出')
-                + '\n\n仍要导出吗？缺失的章节会原样保留为一句占位说明。');
-            if (!ok) return blocked;
-            resp = await post(Object.assign({}, payload, { force: true }));
-        }
-        return resp.json();
-    }
-
     async function exportEditedReport(format) {
-        if (!sessionId) {
-            showToast('未关联工作流', 'error');
-            return;
-        }
-        showToast('导出中...');
+        if (!sessionId || !reportReady || loading || saving || exporting || conflict) return;
+        exporting = true;
+        syncControls();
         try {
-            const data = await exportWithForce(`${API}/workflow/export`, { session_id: sessionId, format });
-            if (data.success) {
-                showToast(`导出成功: ${data.data.file_name}`);
-            } else {
-                showToast(data.detail || '导出失败', 'error');
+            if (updateModified() && !(await saveReport())) return;
+            const name = await downloadGeneratedReport(sessionId, format, revision);
+            showToast('已开始下载 ' + name);
+        } catch (error) {
+            if (error.status === 409) {
+                showReportStatus('导出被阻止，' + error.message + '。请核对最新版本和待复核步骤。', true, true);
             }
-        } catch (e) {
-            showToast('导出失败: ' + e.message, 'error');
+            showToast('导出失败，' + error.message, 'error');
+        } finally {
+            exporting = false;
+            syncControls();
         }
     }
-
     function showToast(msg, type = 'success') {
         const container = document.getElementById('toast-container');
         const t = document.createElement('div');
@@ -277,4 +284,3 @@
         container.appendChild(t);
         setTimeout(() => t.remove(), 3000);
     }
-    

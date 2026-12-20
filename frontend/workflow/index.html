@@ -1,11 +1,11 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
+    <link rel="icon" href="/static/shared/mark.svg" type="image/svg+xml">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>工作报告生成 — Performance Eval Agent</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://unpkg.com/lucide@latest"></script>
+    <title>绩效评价工作流 — Performance Eval Agent</title>
+    <link rel="stylesheet" href="/static/workflow/panels.css">
     <style>
         :root {
             --bg: #0f172a;
@@ -21,7 +21,8 @@
             color: var(--text);
             font-family: 'Segoe UI', system-ui, sans-serif;
             min-height: 100vh;
-            overflow-x: hidden;
+            line-height: 1.5;
+            overflow-wrap: anywhere;
         }
         .layout { display: flex; min-height: 100vh; }
         .sidebar {
@@ -64,7 +65,7 @@
             font-weight: 700;
         }
         .btn-accent:hover { background: #5ee600; }
-        .btn-danger { border-color: #ef4444; color: #ef4444; }
+        .btn-danger { border-color: #ef4444; color: #fca5a5; }
         .btn-sm {
             padding: 6px 12px;
             font-size: 0.78rem;
@@ -210,48 +211,183 @@
         @keyframes slideIn { from { transform: translateX(100%); opacity: 0; } }
         .toast-success { background: #22c55e; color: #fff; }
         .toast-error { background: #ef4444; color: #fff; }
-        .hidden { display: none !important; }
-        .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-        @media (max-width: 768px) { .two-col { grid-template-columns: 1fr; } }
+        [hidden], .hidden { display: none !important; }
+        .sidebar, .main-area, .card, input, .score-controls label { min-width: 0; }
+        .main-area { overflow: visible; }
+        .side-nav { display: flex; justify-content: space-between; margin-bottom: 12px; }
+        a { color: #bae6fd; font-size: 0.85rem; text-underline-offset: 3px; }
+        h1 { font-size: 1.2rem; margin-bottom: 4px; }
+        h3 { font-size: 1rem; margin-bottom: 10px; }
+        summary { cursor: pointer; }
+        .setup-fields { display: grid; gap: 12px; margin-top: 16px; grid-template-columns: minmax(0, 1fr); }
+        .setup-fields label, fieldset label, summary { font-size: 0.9rem; }
+        .setup-fields .panel-actions { margin: 4px 0 0; }
+        .setup-fields .panel-actions .muted { flex: 1; }
+        .model-params { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+        fieldset { border: 0; min-width: 0; }
+        fieldset:disabled { opacity: 0.7; }
+        fieldset label { display: block; }
+        label + input, label + select, label input:not([type="checkbox"]), label textarea, label select { margin-top: 5px; }
+        input:disabled { color: var(--muted); }
+        .two-col { margin: 10px 0; }
+        #feature-toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+        #workflow-step-content, #step-sources {
+            white-space: pre-wrap; font-family: inherit; font-size: 0.95rem; line-height: 1.8; overflow-y: auto;
+            max-height: 49vh; scrollbar-gutter: stable; overflow-anchor: none; padding: 8px 4px;
+        }
+        #workflow-step-content { min-height: 200px; }
+        #step-sources { max-height: 24vh; color: var(--muted); font-size: 0.85rem; }
+        #step-detail-title { font-weight: 650; }
+        #workflow-step-name, #step-evidence summary { padding-block: 6px; }
+        #workflow-step-detail { margin: 0; }
+        #workflow-body { display: grid; grid-template-columns: minmax(214px, 26%) minmax(0, 1fr); gap: 12px; align-items: start; margin: 14px 0; }
+        #step-list { padding: 8px; max-height: 66vh; overflow-y: auto; }
+        #step-list .step-row { gap: 7px; padding: 7px 5px; }
+        #step-list .step-row[aria-pressed="true"] { background-color: #334155; box-shadow: inset 0 0 0 1px #64748b; }
+        #step-list .step-row:focus-visible { outline-offset: -1px; }
+        .step-number { color: #cbd5e1; font-variant-numeric: tabular-nums; }
+        .step-dot.paused { background: #fbbf24; } .step-dot.cancelled { background: var(--muted); }
+        #follow-current { margin-bottom: 8px; }
+        #project-settings { margin-top: 16px; }
+        #project-settings > summary { color: #bae6fd; }
+        #status-title { font-size: 1.15rem; }
+        .progress-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px; }
+        .progress-head > div { flex: 1 1 175px; }
+        .progress-bar-wrap { background-color: var(--border); }
+        .progress-head + .progress-bar-wrap { margin-bottom: 8px; }
+        [data-tool-panel] { margin-bottom: 12px; }
+        .warn { color: #fbbf24; }
+        .file-tag button { flex: 0 0 auto; }
+        .file-tag span { min-width: 0; }
+        .file-tag { max-width: calc(100% - 6px); }
+        .main-area > .card { max-width: 100%; }
+        .main-area [style*="display:flex"], .sidebar [style*="display:flex"] { flex-wrap: wrap; }
+        button, input, select, textarea { font-family: inherit; }
+        a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible,
+        [tabindex]:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+        input[type="checkbox"] { width: 18px; height: 18px; vertical-align: middle; accent-color: var(--accent); }
+        button:where(.step-row) { width: 100%; color: inherit; background-color: transparent; text-align: left; cursor: pointer; border: 0; border-left: 3px solid transparent; }
+        .step-row.pending { opacity: 0.8; }
+        .step-row:hover, .step-row:focus-visible { background-color: #334155; }
+        button.step-row.running { background-color: rgba(59,130,246,0.08); }
+        .step-row > :nth-child(2) { white-space: nowrap; }
+        #toast-container { position: fixed; right: 12px; top: 12px; max-width: calc(100vw - 24px); z-index: 300; pointer-events: none; }
+        .toast { position: static; margin-bottom: 6px; background: #166534; }
+        .toast-error { background: #b91c1c; }
+        .toast-info { background: #1e40af; }
+        @media (min-width: 901px) {
+            .sidebar { position: sticky; top: 0; height: 100vh; }
+
+        }
+        @media (max-width: 900px) {
+            .layout { flex-direction: column; }
+            .sidebar, .main-area { width: 100%; padding: 14px; }
+            .sidebar { border-right: 0; border-bottom: 1px solid var(--border); }
+            .btn, .step-row, .file-tag button { min-height: 40px; }
+            .file-tag button { min-width: 36px; }
+            .card { padding: 12px; }
+            .step-row { gap: 7px; padding: 7px; }
+            input, select, textarea { font-size: 1rem; }
+        }
+        @media (max-width: 700px) {
+            #workflow-body { grid-template-columns: minmax(0, 1fr); }
+            #step-list { max-height: 190px; }
+            #workflow-step-content { min-height: 130px; max-height: 42vh; }
+        }
+        @media (max-width: 600px) {
+            .two-col, .score-controls { grid-template-columns: 1fr; }
+            .report-preview { padding: 10px; }
+        }
+        @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
     </style>
 </head>
 <body>
     <div class="layout">
         <!-- Sidebar — Project Setup -->
         <aside class="sidebar" id="setup-panel">
-            <h1 style="font-size:1.2rem; font-weight:700; margin-bottom:4px;">⚡ 绩效评价报告生成</h1>
-            <p style="font-size:0.75rem; color:var(--muted); margin-bottom:20px;">Step 0 ~ 14 全自动</p>
-
-            <div style="display:flex; flex-direction:column; gap:12px;">
+            <nav class="side-nav" aria-label="快捷导航">
+                <a href="/client/#performance">← 工作台</a>
+                <a href="#status-title">查看进度 ↓</a>
+            </nav>
+            <h1>绩效评价报告生成</h1>
+            <p class="muted">设置新项目，查看 14 步评价结果</p>
+            <details id="project-settings" open>
+                <summary>项目设置与材料</summary>
+                <div class="setup-fields">
                 <div>
-                    <label style="font-size:0.8rem; color:var(--muted);">项目名称</label>
-                    <input id="project-name" placeholder="如: 2024年XX部门绩效评价" value="">
+                    <label for="project-name">项目名称</label>
+                    <input id="project-name" placeholder="如 2026 年度项目绩效评价" maxlength="200" required>
                 </div>
                 <div>
-                    <label style="font-size:0.8rem; color:var(--muted);">选择模型</label>
-                    <select id="model-select">
-                        <option value="deepseek-chat">DeepSeek Chat（推荐）</option>
-                        <option value="deepseek-coder">DeepSeek Coder</option>
-                        <option value="deepseek-v4-flash">DeepSeek V4 Flash</option>
+                    <label for="project-type">项目类型</label>
+                    <select id="project-type">
+                        <option>部门评价</option><option>财政评价</option><option>单位自评</option><option>第三方评价</option>
                     </select>
                 </div>
                 <div>
-                    <label style="font-size:0.8rem; color:var(--muted);">温度档位</label>
-                    <select id="temp-profile">
-                        <option value="normal">普通 (0.7)</option>
-                        <option value="creative">发散 (0.9)</option>
-                        <option value="precise">严谨 (0.3)</option>
+                    <label for="perspective">评价视角</label>
+                    <select id="perspective">
+                        <option value="management">主管部门</option><option value="finance">财政部门</option>
+                        <option value="congress">人大监督</option><option value="audit">审计</option>
+                        <option value="third_party">第三方</option>
                     </select>
                 </div>
                 <div>
-                    <label style="font-size:0.8rem; color:var(--muted);">模式</label>
-                    <select id="comparison-mode">
+                    <label for="report-template">报告模板</label>
+                    <select id="report-template">
+                        <option value="standard">标准 · 含目录</option>
+                        <option value="detail">详细 · 附资料清单</option>
+                        <option value="simple">简洁 · 省略目录</option>
+                    </select>
+                </div>
+                <div>
+                    <label for="indicator-type">指标体系类型</label>
+                    <select id="indicator-type">
+                        <option>项目支出指标体系</option>
+                        <option>部门整体指标体系</option>
+                        <option>下级政府运行指标体系</option>
+                        <option>专项债指标体系</option>
+                        <option>社保基金指标体系</option>
+                        <option>自定义</option>
+                    </select>
+                </div>
+                <div>
+                    <label for="model-select">主模型</label>
+                    <select id="model-select" onchange="updateComparisonModels()" disabled>
+                        <option value="">加载中…</option>
+                    </select>
+                    <div class="panel-actions">
+                        <span id="model-status" class="muted" role="status"></span>
+                        <button class="btn btn-sm" onclick="loadModels()">刷新模型</button>
+                    </div>
+                </div>
+                <div>
+                    <label for="comparison-mode">模式</label>
+                    <select id="comparison-mode" onchange="updateComparisonModels()">
                         <option value="single">单模型</option>
                         <option value="multi_compare">多模型对比</option>
                     </select>
                 </div>
+                <div id="compare-settings" hidden>
+                    <label for="comparison-model">对比模型</label>
+                    <select id="comparison-model"></select>
+                    <p class="muted">同时请求两个模型会增加用量。</p>
+                </div>
+                <details>
+                    <summary>模型参数</summary>
+                    <label for="temp-profile">温度档位</label>
+                    <select id="temp-profile" onchange="applyProfile()">
+                        <option value="normal">普通 · 自定义参数</option>
+                        <option value="creative">发散</option>
+                        <option value="precise">严谨</option>
+                    </select>
+                    <div class="model-params">
+                        <label>温度<input id="temperature" type="number" min="0" max="2" step="0.01" value="0.7" required></label>
+                        <label>Top-P<input id="top-p" type="number" min="0.01" max="1" step="0.01" value="0.9" required></label>
+                    </div>
+                </details>
                 <div>
-                    <label style="font-size:0.8rem; color:var(--muted);">问题/建议语言风格</label>
+                    <label for="language-style">问题与建议的语言风格</label>
                     <select id="language-style">
                         <option value="中立">中立 — 客观平衡</option>
                         <option value="尖锐">尖锐 — 直击要害</option>
@@ -265,7 +401,7 @@
                 </div>
 
                 <div>
-                    <label style="font-size:0.8rem; color:var(--muted);">上传资料</label>
+                    <label for="file-input">上传资料</label>
                     <!-- 分类上传标签 -->
                     <div style="display:flex; gap:4px; margin-bottom:6px;">
                         <button class="btn btn-sm" onclick="switchUploadTab('all', this)" id="upload-tab-all" style="background:var(--accent);color:#000;">全部</button>
@@ -274,71 +410,88 @@
                         <button class="btn btn-sm" onclick="switchUploadTab('pdf', this)" id="upload-tab-pdf">PDF</button>
                         <button class="btn btn-sm" onclick="switchUploadTab('image', this)" id="upload-tab-image">图片</button>
                     </div>
-                    <div class="upload-dropzone" id="dropzone">
-                        <i data-lucide="upload-cloud" style="width:28px;height:28px;margin:0 auto 8px;color:var(--muted);"></i>
+                    <div class="upload-dropzone" id="dropzone" tabindex="0" role="button" aria-labelledby="upload-hint" aria-describedby="upload-types">
                         <p style="font-size:0.8rem; color:var(--muted);" id="upload-hint">拖拽文件或点击上传</p>
-                        <p style="font-size:0.7rem; color:#64748b;" id="upload-types">PDF/Word/Excel/图片/TXT</p>
+                        <p class="muted" id="upload-types">PDF / Word / Excel / 图片 / TXT / CSV</p>
                         <input type="file" id="file-input" multiple hidden>
                     </div>
+                    <p id="upload-status" role="status" class="muted">每批最多 10 个，单个不超过 50 MB</p>
                     <div id="file-list" style="margin-top:8px; max-height:120px; overflow-y:auto;"></div>
                 </div>
 
                 <label><input type="checkbox" id="require-approval"> 在步骤 3、6、11 人工确认</label>
-                <button class="btn" id="retry-workflow" hidden onclick="retryWorkflow()">重试失败步骤</button>
-                <button class="btn btn-accent" id="start-btn" style="margin-top:8px;">
-                    🚀 开始生成报告
-                </button>
-                <button class="btn btn-danger hidden" id="stop-btn" style="margin-top:4px;">
-                    ⏹ 停止
-                </button>
-            </div>
+                <button class="btn btn-accent" id="start-btn">开始生成报告</button>
+                </div>
+            </details>
 
             <!-- Quick Actions (post-completion) -->
             <div id="quick-actions" class="hidden" style="margin-top:20px; display:flex; flex-direction:column; gap:8px;">
-                <button class="btn btn-accent" onclick="exportReport('word')">📄 导出 Word</button>
-                <button class="btn" onclick="exportReport('pdf')">📕 导出 PDF</button>
-                <button class="btn" onclick="window.open('/questionnaire?session=' + sessionId, '_blank')">📋 生成问卷</button>
-                <button class="btn" onclick="window.open('/report?session=' + sessionId, '_blank')">✏️ 编辑报告</button>
+                <button class="btn btn-accent" data-export onclick="exportReport('word')">导出 Word</button>
+                <button class="btn" data-export onclick="exportReport('pdf')">导出 PDF</button>
+                <button class="btn" onclick="generateQuestionnaire()">查看或生成问卷</button>
+                <button class="btn" onclick="location.href='/report?session=' + encodeURIComponent(sessionId)">编辑报告</button>
             </div>
         </aside>
 
         <!-- Main — Progress & Results -->
         <main class="main-area">
-            <!-- Progress Bar -->
-            <div style="margin-bottom:20px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-                    <h2 id="status-title" style="font-size:1.1rem;">📋 进度</h2>
-                    <span style="display:flex; gap:12px; align-items:baseline;">
-                        <span id="token-used" style="font-size:0.75rem; color:var(--muted);" title="本次会话累计 token">Token: 0</span>
-                        <span id="progress-text" style="font-size:0.85rem; color:var(--muted);">0 / 14</span>
-                    </span>
+            <div class="progress-head">
+                <div>
+                    <p id="active-project" class="muted">绩效评价工作流</p>
+                    <h2 id="status-title" role="status" tabindex="-1">等待启动</h2>
                 </div>
-                <div class="progress-bar-wrap">
-                    <div class="progress-bar-fill" id="progress-bar" style="width:0%;"></div>
-                </div>
+                <span class="muted" id="token-used">Token —</span>
+                <span id="progress-text">0 / 14</span>
+            </div>
+            <div class="progress-bar-wrap" id="progress-track" role="progressbar" aria-label="已完成步骤数" aria-valuemin="0" aria-valuemax="14" aria-valuenow="0">
+                <div class="progress-bar-fill" id="progress-bar" style="width:0%;"></div>
+            </div>
+            <div class="panel-actions">
+                <button class="btn btn-sm" data-workflow-action id="pause-btn" hidden onclick="pauseWorkflow()">暂停</button>
+                <button class="btn btn-sm btn-accent" data-workflow-action id="resume-btn" hidden onclick="resumeWorkflow()">继续执行</button>
+                <button class="btn btn-sm btn-danger hidden" data-workflow-action id="stop-btn">停止</button>
+                <button class="btn btn-sm" data-workflow-action id="retry-workflow" hidden onclick="retryWorkflow()">重试失败步骤</button>
+                <button class="btn btn-sm" data-workflow-action id="refresh-workflow" hidden onclick="pollStatus()">刷新进度</button>
+            </div>
+            <p class="warn" id="recovery-message" role="status"></p>
+            <p class="warn" id="connection-note" role="status"></p>
+            <p class="warn" id="review-note" role="status"></p>
+            <a id="review-link" hidden>进入工作台复核</a>
+
+            <div id="workflow-body">
+                <div id="step-list" class="card" role="group" aria-label="查看各步骤"></div>
+                <section id="step-detail-panel" class="card" aria-label="当前阅读的步骤">
+                    <button class="btn btn-sm" id="follow-current" hidden onclick="followCurrentStep()">跟随进度</button>
+                    <details id="workflow-step-detail" open>
+                        <summary id="workflow-step-name"><span id="step-detail-title">选择步骤查看详情</span></summary>
+                        <div id="step-detail-content">
+                            <p class="muted" id="live-hint">启动后在此显示正文。点击步骤可暂停自动切换并查看其他内容。</p>
+                            <pre class="live-output" id="workflow-step-content" tabindex="0" aria-label="步骤正文"></pre>
+                        </div>
+                        <div id="step-export-actions" class="panel-actions" hidden>
+                            <button class="btn btn-sm" data-export onclick="exportReport('word', Number(this.parentElement.dataset.step))">本步骤 Word</button>
+                            <button class="btn btn-sm" data-export onclick="exportReport('pdf', Number(this.parentElement.dataset.step))">本步骤 PDF</button>
+                        </div>
+                        <details id="step-evidence" hidden>
+                            <summary>查看引用资料</summary>
+                            <pre id="step-sources"></pre>
+                        </details>
+                    </details>
+                </section>
             </div>
 
-            <!-- Step List -->
-            <details class="card" id="workflow-step-detail" hidden>
-                <summary id="workflow-step-name">步骤结果</summary>
-                <pre id="workflow-step-content" style="white-space:pre-wrap"></pre>
-            </details>
-            <div id="step-list" class="card" style="margin-bottom:16px;">
-                <p style="color:var(--muted); text-align:center; padding:20px;">等待启动...</p>
-            </div>
-
-            <!-- Feature Toolbar — quick access to all new features -->
-            <div id="feature-toolbar" class="card hidden" style="margin-bottom:16px; display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-                <span style="font-size:0.8rem; color:var(--muted); font-weight:600;">🔧 工具箱:</span>
-                <button class="btn btn-sm" onclick="openTemplateLibrary()" title="步骤3: 指标体系模板库">📋 模板库</button>
-                <button class="btn btn-sm" onclick="openIndicatorTree()" title="步骤6: 指标排序">🔀 指标排序</button>
-                <button class="btn btn-sm" onclick="openIndicatorScoring()" title="步骤7: 逐指标评分">📝 指标评分</button>
-                <button class="btn btn-sm" onclick="extractDeductions()" title="步骤9: 扣分点提取">📌 扣分点</button>
-                <button class="btn btn-sm" onclick="showScoreSummary()" title="步骤11: 评分汇总">📊 评分汇总</button>
-                <button class="btn btn-sm" onclick="verifyLogic()" title="步骤10: 逻辑校对">🔍 逻辑校对</button>
-                <button class="btn btn-sm" onclick="openReportAssembly()" title="步骤14: 报告组装">📑 报告组装</button>
-                <button class="btn btn-sm" onclick="openExportStyle()" title="导出样式设置">🎨 导出样式</button>
-                <button class="btn btn-sm" onclick="addCustomModule()" title="步骤12: 添加模块">➕ 添加模块</button>
+            <div id="feature-toolbar" class="card hidden" role="group" aria-label="工作流工具">
+                <button class="btn btn-sm" data-tool="templates" onclick="openTemplateLibrary()">模板库</button>
+                <button class="btn btn-sm" data-tool="reorder" onclick="openIndicatorTree()">指标排序</button>
+                <button class="btn btn-sm" onclick="openIndicatorScoring()">指标评分</button>
+                <button class="btn btn-sm" data-tool="deductions" onclick="extractDeductions()">扣分点与问题</button>
+                <button class="btn btn-sm" data-tool="summary" onclick="showScoreSummary()">评分汇总</button>
+                <button class="btn btn-sm" data-tool="quality" onclick="openQualityPanel()">质量与视角</button>
+                <button class="btn btn-sm" data-tool="check" onclick="verifyLogic()">逻辑校对</button>
+                <button class="btn btn-sm" data-tool="modules" onclick="addCustomModule()">基本情况模块</button>
+                <button class="btn btn-sm" data-tool="assembly" onclick="openReportAssembly()">报告组装</button>
+                <button class="btn btn-sm" data-tool="style" onclick="openExportStyle()">导出样式</button>
+                <button class="btn btn-sm" data-tool="language" onclick="setLanguageStyle()" title="采用左侧语言风格设置">应用语言风格</button>
             </div>
 
             <!-- Approval Panel -->
@@ -346,13 +499,15 @@
                 <h3 style="color:#f59e0b;">⚠️ 需要人工确认</h3>
                 <p id="approval-step-name" style="font-size:0.9rem; margin:8px 0;"></p>
                 <div id="approval-preview" class="report-preview" style="max-height:200px; margin:8px 0;"></div>
+                <fieldset id="approval-actions" aria-label="人工审批">
                 <div style="display:flex; gap:8px; margin-top:8px;">
-                    <textarea id="approval-feedback" placeholder="修改意见（可选）..." rows="2" style="flex:1;"></textarea>
+                    <textarea aria-label="审批反馈" id="approval-feedback" placeholder="退回时请说明修改要求" rows="2" style="flex:1;"></textarea>
                 </div>
                 <div style="display:flex; gap:8px; margin-top:8px;">
-                    <button class="btn btn-accent" onclick="doApprove(true)">✅ 确认通过</button>
-                    <button class="btn btn-danger" onclick="doApprove(false)">❌ 需要修改</button>
+                    <button class="btn btn-accent" onclick="doApprove(true)">确认通过</button>
+                    <button class="btn btn-danger" onclick="doApprove(false)">需要修改</button>
                 </div>
+                </fieldset>
             </div>
 
             <!-- Warnings & Errors -->
@@ -360,119 +515,27 @@
 
             <!-- Final Report Preview -->
             <div id="report-area" class="card hidden" style="margin-top:16px;">
-                <h3 style="margin-bottom:12px;">📄 最终报告预览</h3>
+                <h3 id="report-title">最终报告预览</h3>
                 <div id="report-content" class="report-preview"></div>
             </div>
 
-            <!-- Step Detail Panel — 分步交互区 -->
-            <div id="step-detail-panel" class="card hidden" style="margin-top:16px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-                    <h3 id="step-detail-title" style="font-size:1rem;"></h3>
-                    <button class="btn" onclick="document.getElementById('step-detail-panel').classList.add('hidden')">✕</button>
-                </div>
-                <div id="step-detail-content"></div>
-            </div>
-
-            <!-- Score Summary (Step 11) -->
-            <div id="score-summary-panel" class="card hidden" style="margin-top:16px;">
-                <h3 style="margin-bottom:12px;">📊 评分汇总与等级判定</h3>
-                <div id="score-summary-content"></div>
-                <div style="margin-top:12px;">
-                    <canvas id="score-chart" width="400" height="250" style="width:100%; max-width:600px; display:block; margin:0 auto;"></canvas>
-                </div>
-            </div>
-
-            <!-- Logic Verification (Step 10+) -->
-            <div id="logic-verification-panel" class="card hidden" style="margin-top:16px;">
-                <h3 style="margin-bottom:12px;">🔍 逻辑校对结果</h3>
-                <div id="logic-verification-content" class="report-preview"></div>
-            </div>
-
-            <!-- Deduction Points (Step 9) -->
-            <div id="deduction-panel" class="card hidden" style="margin-top:16px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-                    <h3>📌 扣分点提取与选择</h3>
-                    <button class="btn" onclick="document.getElementById('deduction-panel').classList.add('hidden')">✕</button>
-                </div>
-                <div id="deduction-list" style="max-height:300px; overflow-y:auto; margin-bottom:12px;"></div>
-                <div style="margin-bottom:12px;">
-                    <label style="font-size:0.8rem; color:var(--muted);">手动添加问题</label>
-                    <div style="display:flex; gap:8px;">
-                        <input id="manual-problem-input" placeholder="输入问题描述..." style="flex:1;">
-                        <button class="btn btn-accent" onclick="addManualProblem()">添加</button>
-                    </div>
-                    <div id="manual-problems-list" style="margin-top:8px;"></div>
-                </div>
-                <button class="btn btn-accent" onclick="confirmDeductions()">✅ 确认选择，进入问题分析</button>
-            </div>
-
-            <!-- Template Library (Step 3) -->
-            <div id="template-panel" class="card hidden" style="margin-top:16px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-                    <h3>📋 指标体系模板库</h3>
-                    <button class="btn" onclick="document.getElementById('template-panel').classList.add('hidden')">✕</button>
-                </div>
-                <div id="template-list" style="max-height:300px; overflow-y:auto; margin-bottom:12px;"></div>
-                <div style="display:flex; gap:8px;">
-                    <button class="btn btn-accent" onclick="saveCurrentAsTemplate()">💾 保存当前为模板</button>
-                </div>
-            </div>
-
-            <!-- Report Assembly (Step 14) -->
-            <div id="report-assembly-panel" class="card hidden" style="margin-top:16px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-                    <h3>📑 报告章节顺序 (支持拖拽排序)</h3>
-                    <button class="btn" onclick="document.getElementById('report-assembly-panel').classList.add('hidden')">✕</button>
-                </div>
-                <div id="section-order-list" style="margin-bottom:12px;"></div>
-                <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                    <button class="btn btn-accent" onclick="assembleReport()">📝 组装报告</button>
-                    <button class="btn" onclick="checkReportFormat()">🔍 格式校对</button>
-                    <button class="btn" onclick="authFetch('/api/agent/workflow/' + sessionId + '/report-order').then(r=>r.json()).then(d=>{if(d.success)renderSectionOrder(d.data,d.is_custom)})">🔄 刷新</button>
-                </div>
-            </div>
-
-            <!-- Export Style (Cross-step) -->
-            <div id="export-style-panel" class="card hidden" style="margin-top:16px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-                    <h3>🎨 导出样式设置</h3>
-                    <button class="btn" onclick="document.getElementById('export-style-panel').classList.add('hidden')">✕</button>
-                </div>
-                <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
-                    <div>
-                        <label style="font-size:0.8rem; color:var(--muted);">字体</label>
-                        <select id="export-font">
-                            <option value="SimSun">宋体 (SimSun)</option>
-                            <option value="SimHei">黑体 (SimHei)</option>
-                            <option value="KaiTi">楷体 (KaiTi)</option>
-                            <option value="FangSong">仿宋 (FangSong)</option>
-                        </select>
-                    </div>
-                    <div>
-                        <label style="font-size:0.8rem; color:var(--muted);">字号</label>
-                        <input type="number" id="export-font-size" value="12" min="8" max="24">
-                    </div>
-                    <div>
-                        <label style="font-size:0.8rem; color:var(--muted);">行间距</label>
-                        <input type="number" id="export-line-spacing" value="1.5" min="1.0" max="3.0" step="0.1">
-                    </div>
-                    <div>
-                        <label style="font-size:0.8rem; color:var(--muted);">页边距 (cm)</label>
-                        <input type="number" id="export-page-margin" value="2.5" min="1.0" max="5.0" step="0.1">
-                    </div>
-                </div>
-                <button class="btn btn-accent" onclick="saveExportStyle()" style="margin-top:12px;">💾 保存样式</button>
-            </div>
+            <div id="workflow-tool-panels"></div>
         </main>
     </div>
 
-    <div id="toast-container"></div>
+    <div id="toast-container" role="status"></div>
 
     <script src="/static/shared/config.js"></script>
     <script src="/static/shared/ui.js"></script>
     <script src="/static/shared/api.js"></script>
     <script src="/static/shared/workflow-controller.js"></script>
     <script src="/static/shared/workflow-steps.js"></script>
+    <script src="/static/report/download.js"></script>
+    <script src="/static/workflow/session.js"></script>
+    <script src="/static/workflow/panels.js"></script>
+    <script src="/static/workflow/tools.js"></script>
+    <script src="/static/workflow/assembly.js"></script>
+    <script src="/static/workflow/scoring.js"></script>
     <script src="/static/workflow/app.js" defer></script>
 </body>
-</html>"
+</html>

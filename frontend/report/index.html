@@ -1,11 +1,10 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
+    <link rel="icon" href="/static/shared/mark.svg" type="image/svg+xml">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>报告预览编辑 — Performance Eval Agent</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://unpkg.com/lucide@1.72.0"></script>
     <style>
 /* 去掉 Tailwind CDN 后补回它 preflight 里影响观感的部分 */
 h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}
@@ -31,7 +30,9 @@ table{border-collapse:collapse}
         }
         .layout {
             display: grid;
-            grid-template-columns: 1fr 1fr;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            align-items: start;
+            align-content: start;
             min-height: 100vh;
         }
         @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
@@ -41,6 +42,7 @@ table{border-collapse:collapse}
             border-right: 1px solid var(--border);
         }
         .panel:last-child { border-right: none; }
+        .panel h1 { font-size: 1.1rem; font-weight: 600; }
         .toolbar {
             display: flex;
             gap: 8px;
@@ -66,12 +68,19 @@ table{border-collapse:collapse}
         .btn:hover { background: #334155; }
         .btn-accent { background: var(--accent); color: #000; border-color: var(--accent); }
         .btn-accent:hover { background: #5ee600; }
-        .btn-sm { padding: 4px 10px; font-size: 0.7rem; }
-        .btn-danger { border-color: #ef4444; color: #ef4444; }
+        .btn-sm { padding: 7px 10px; font-size: 0.8rem; }
+        .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+        .panel { min-width: 0; overflow-wrap: anywhere; }
+        :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+        [hidden] { display: none !important; }
+        #load-status { font-size: 0.85rem; color: var(--muted); line-height: 1.65; margin-bottom: 10px; }
+        #load-status[data-error="true"] { color: #fbbf24; }
+        .btn-danger { border-color: #ef4444; color: #fca5a5; }
         .btn-danger:hover { background: rgba(239,68,68,0.1); }
         #editor {
             width: 100%;
-            min-height: 400px;
+            min-height: 330px;
+            height: calc(100vh - 236px);
             background: #0a0f1e;
             border: 1px solid var(--border);
             border-radius: 8px;
@@ -83,7 +92,6 @@ table{border-collapse:collapse}
             resize: vertical;
         }
         #editor:focus {
-            outline: none;
             border-color: var(--accent);
         }
         #preview {
@@ -93,12 +101,21 @@ table{border-collapse:collapse}
             padding: 24px;
             font-size: 0.9rem;
             line-height: 1.8;
-            white-space: pre-wrap;
-            overflow-wrap: break-word;
+            overflow-wrap: anywhere;
             min-height: 400px;
             max-height: calc(100vh - 180px);
             overflow-y: auto;
         }
+        .report-table { max-width: 100%; overflow-x: auto; margin: 14px 0; }
+        .report-table table { width: 100%; font-size: 0.9em; }
+        .report-table th, .report-table td { min-width: 6em; border: 1px solid #475569; padding: 6px 10px; text-align: left; vertical-align: top; }
+        .report-table th { font-weight: bold; background: var(--card); }
+        #preview pre, #server-content { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.9rem; }
+        #server-content { max-height: 42vh; overflow: auto; border-block: 1px solid var(--border); margin: 10px 0; padding-block: 12px; }
+        #preview hr { margin: 16px 0; border: 0; border-top: 1px solid var(--border); }
+        #preview blockquote { border-left: 3px solid #64748b; color: #cbd5e1; padding-left: 12px; margin: 10px 0; }
+        #preview ol { list-style: decimal; } #preview ul { list-style: disc; }
+        #preview h1, #preview h2, #preview h3, #preview h4 { font-weight: 600;  }
         #preview h1 { font-size: 1.6rem; margin-bottom: 12px; }
         #preview h2 { font-size: 1.2rem; margin: 16px 0 8px; }
         #preview h3 { font-size: 1rem; margin: 12px 0 6px; }
@@ -124,57 +141,85 @@ table{border-collapse:collapse}
             margin-bottom: 16px;
             font-size: 0.85rem;
         }
+        details { margin-top: 14px; }
+        summary { cursor: pointer; padding: 10px 0; }
+        #toast-container {
+            position: fixed; top: 18px; right: 18px; pointer-events: none; z-index: 300;
+        }
         .toast {
-            position: fixed;
-            top: 20px;
-            right: 20px;
+            margin-bottom: 6px;
+
             padding: 12px 24px;
             border-radius: 8px;
             z-index: 300;
             animation: slideIn 0.3s ease;
         }
         @keyframes slideIn { from { transform: translateX(100%); opacity: 0; } }
-        .toast-success { background: #22c55e; color: #fff; }
-        .toast-error { background: #ef4444; color: #fff; }
+        .toast { max-width: calc(100vw - 40px); overflow-wrap: anywhere; }
+        .toast-success { background: #166534; color: #fff; }
+        .toast-error { background: #b91c1c; color: #fff; }
+        @media (max-width: 900px) {
+            .panel { padding: 14px; border-right: 0; }
+            .toolbar .btn { min-height: 42px; flex: 1 0 auto; justify-content: center; }
+            #editor, #preview { min-height: 280px; padding: 14px; font-size: 1rem; }
+            #editor { height: 45vh; }
+        }
+        @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
     </style>
 </head>
 <body>
     <div class="layout">
         <!-- Left: Editor -->
-        <div class="panel">
-            <div style="display:flex; align-items:center; gap:12px; margin-bottom:12px;">
-                <a href="/" style="color:var(--muted); text-decoration:none; font-size:0.8rem;">← 返回</a>
-                <h2 style="font-size:1.1rem;">✏️ 报告编辑器</h2>
+        <main class="panel" id="edit-panel">
+            <div style="display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+                <a href="/client/#reports" style="color:var(--muted); font-size:0.85rem;">← 我的报告</a>
+                <h1 id="project-title">报告编辑器</h1>
                 <span id="modified-badge" style="display:none; background:#f59e0b; color:#000; padding:2px 8px; border-radius:10px; font-size:0.7rem; font-weight:600;">已修改</span>
             </div>
 
-            <div class="toolbar">
-                <button class="btn btn-accent" onclick="saveReport()">💾 保存</button>
-                <button class="btn" onclick="refreshPreview()">👁️ 刷新预览</button>
-                <button class="btn" onclick="exportEditedReport('word')">📄 导出Word</button>
-                <button class="btn" onclick="exportEditedReport('pdf')">📕 导出PDF</button>
-                <button class="btn btn-sm" onclick="insertTemplate()">📝 插入模板</button>
-                <button class="btn btn-sm btn-danger" onclick="resetToOriginal()">↩️ 恢复原始</button>
+            <p id="load-status" role="status">正在读取报告正文…</p>
+            <section id="conflict-panel" class="info-banner" hidden>
+                <h2>服务器最新正文</h2>
+                <pre tabindex="0" id="server-content"></pre>
+                <button class="btn" onclick="acceptServerBase()">已核对，保留本地草稿继续编辑</button>
+            </section>
+            <div class="toolbar" role="group" aria-label="报告操作">
+                <button id="compare-report" class="btn" onclick="compareVersion()" hidden>核对最新版本</button>
+                <button id="reload-report" class="btn" onclick="loadReport()" hidden>重新加载</button>
+                <button class="btn btn-accent" data-edit data-server onclick="saveReport()" disabled>💾 保存</button>
+                <a class="btn" href="#preview" onclick="refreshPreview()">刷新并查看预览</a>
+                <button class="btn" data-edit data-server onclick="exportEditedReport('word')" disabled>📄 导出 Word</button>
+                <button class="btn" data-edit data-server onclick="exportEditedReport('pdf')" disabled>📕 导出 PDF</button>
+                <button class="btn btn-sm" data-edit onclick="insertTemplate()" disabled>📝 插入模板</button>
+                <button class="btn btn-sm btn-danger" data-edit onclick="resetToOriginal()" disabled>↩️ 恢复已保存版本</button>
             </div>
 
-            <textarea id="editor" placeholder="报告内容加载中..."></textarea>
+            <textarea id="editor" aria-label="报告正文" aria-describedby="load-status" placeholder="报告内容加载中…" readonly></textarea>
 
-            <!-- Step-by-step sections for awareness -->
-            <div id="step-sections" style="margin-top:16px;"></div>
-        </div>
+            <details>
+                <summary>查看步骤摘要</summary>
+                <div id="step-sections"></div>
+            </details>
+        </main>
 
         <!-- Right: Preview -->
         <div class="panel">
             <div style="display:flex; align-items:center; gap:12px; margin-bottom:12px;">
-                <h2 style="font-size:1.1rem;">📄 实时预览</h2>
+                <h2 style="font-size:1.1rem;">实时预览</h2>
+                <a class="btn btn-sm" href="#editor">返回编辑</a>
                 <span style="font-size:0.75rem; color:var(--muted);" id="word-count">0 字</span>
             </div>
-            <div id="preview"><em style="color:var(--muted);">等待编辑器中输入内容...</em></div>
+            <div id="preview" tabindex="0" role="region" aria-label="报告预览"><em style="color:var(--muted);">等待编辑器中输入内容...</em></div>
         </div>
     </div>
 
-    <div id="toast-container"></div>
+    <div id="toast-container" role="status"></div>
 
+    <script src="/static/shared/config.js"></script>
+    <script src="/static/shared/ui.js"></script>
+    <script src="/static/shared/api.js"></script>
+    <script src="/static/report/markdown.js"></script>
+    <script src="/static/report/download.js"></script>
     <script src="/static/report/app.js" defer></script>
 </body>
 </html>

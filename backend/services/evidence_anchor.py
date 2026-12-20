@@ -36,6 +36,7 @@
 """
 import os
 import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, Optional, Sequence, Tuple
 
@@ -44,18 +45,21 @@ PENDING_SCORE_WORDS = frozenset({
     "待核实", "无法评价", "无法判断", "待定", "资料不足", "不适用", "n/a", "na", "-", "—", "/",
 })
 
-# 证据编号形态：P1-10-1 / P1-2-1 / A12-3-4。前后不能紧邻字母数字，避免从长串里截半截。
-_ID_PATTERN = re.compile(r"(?<![0-9A-Za-z])([A-Za-z]{1,3}\d{1,3}(?:-\d{1,3}){1,3})(?![0-9])")
+# 其他类型的编号仍记录在 ids 以供复核，只有完整的项目编号可用于评分。
+_ID_PATTERN = re.compile(r"(?<![0-9A-Za-z_-])([A-Za-z]{1,3}[0-9]{1,9}(?:-[0-9]{1,9}){1,3})(?![0-9A-Za-z_-])")
+PROJECT_ID = re.compile(r"P([1-9][0-9]{0,8})-([1-9][0-9]{0,8})-([1-9][0-9]{0,8})")
+CHUNK_SIZE = 480
+LOCATION_PREFIXES = ("【PDF 第", "=== ", "# ")
+MAX_INDEX_CHARS_PER_DOC = 300_000
 # 引用里的书名号/引号片段：资料「四、资金安排」、原文『一、项目概况』、"二、建设内容"
 _QUOTE_PATTERN = re.compile(r"[「『\"“]([^」』\"”]{1,40})[」』\"”]")
 # 行/段/页号：模型会把「提取文本第10行」写成「第10段」「第10页」
 _LINE_NO = re.compile(r"第\s*(\d{1,6})\s*[行段页条]")
+EXTRACTED_LINE = re.compile(r"提取文本第(\d{1,6})行")
 # 章节序号引用：「第四部分」「第2节」——只给序号不给名字
 _ORDINAL_SECTION = re.compile(r"第\s*([一二三四五六七八九十百]{1,3}|\d{1,3})\s*(?:部分|章节|节|章|篇)")
 # 复合引用的切分符：`第1段及第四部分`、`P1-1-1、P1-2-1`
-_SEGMENT_SPLIT = re.compile(r"[、，,；;/／|｜]|以及|及|和|与")
-# 归一化时只保留汉字与字母数字（用于比对文件名/定位串）
-_ALNUM_CJK = re.compile(r"[^0-9A-Za-z\u4e00-\u9fff]")
+_SEGMENT_SPLIT = re.compile(r"[、，,；;/／|｜]|(?:以及|及|和|与)(?=\s*第)")
 _CN_DIGITS = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
               "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
 # 标题编号前缀：（四）/ (四) / 四、 / 4. / 【四】
@@ -72,7 +76,7 @@ _SECTION_LINE = re.compile(r"^[\s（(【\[]*([一二三四五六七八九十百]
 _MIN_HEADING_CHARS = 3
 # 引用里是否明确写了文件名：用来区分「没写文件名」（可靠行号唯一兜底）
 # 与「写了个对不上的文件名」（必须拒绝，不能退回唯一候选去猜）
-_FILE_EXT = re.compile(r"\.(?:txt|pdf|docx?|xlsx?|pptx?|csv|md|json|html?)\b", re.I)
+_FILE_EXT = re.compile(r"\.(?:txt|pdf|docx?|xlsx?|pptx?|csv|md|json|html?|jpe?g|png)(?![A-Za-z0-9_])", re.I)
 
 
 def normalize_heading(text: str) -> str:
@@ -175,6 +179,24 @@ def _fail(raw: str, ids: Sequence[str], reason: str = "no_match") -> Anchor:
     return Anchor(False, _FAILED_KIND, (), tuple(ids), raw, reason)
 
 
+def _exists_in_project(code: str, raw_texts: Optional[Dict[str, str]]) -> bool:
+    """旧记录可能仅留有材料表。原文仍在时，材料中的编号还须对应真实块。"""
+    match = PROJECT_ID.fullmatch(code)
+    if not match:
+        return False
+    if not raw_texts:
+        return True
+    doc, line, part = map(int, match.groups())
+    if doc > len(raw_texts):
+        return False
+    text = tuple(raw_texts.values())[doc - 1] or ""
+    lines = text[:MAX_INDEX_CHARS_PER_DOC].splitlines()
+    if line > len(lines) or lines[line - 1].startswith(LOCATION_PREFIXES):
+        return False
+    start = (part - 1) * CHUNK_SIZE
+    return bool(lines[line - 1][start:start + CHUNK_SIZE].strip())
+
+
 def resolve(evidence_text: Any, *, evidence_ids: Iterable[str], material: str,
             headings: Optional[Sequence[str]] = None,
             chunks: Optional[Sequence[Any]] = None,
@@ -189,7 +211,7 @@ def resolve(evidence_text: Any, *, evidence_ids: Iterable[str], material: str,
     chunks:       本步骤的检索命中原件（含 source / locator），用于解析「文件名+行号」引用
     ordinals:     预抽好的「序号 → 小节标题」；不传则现抽
     raw_texts:    原文映射 {文件名: 全文}，用于校验「行号是否真的存在」
-    line_counts:  原文行数投影 {文件名: 非空行数}；重放时没有原文，用它代替 raw_texts
+    line_counts:  原文行号上限投影，重放时没有原文，可用于检查行号是否越界
     """
     raw = evidence_text if isinstance(evidence_text, str) else ""
     text = raw.strip()
@@ -199,12 +221,17 @@ def resolve(evidence_text: Any, *, evidence_ids: Iterable[str], material: str,
     ids = tuple(dict.fromkeys(_ID_PATTERN.findall(text)))
     pool = {str(item) for item in evidence_ids}
 
-    hit_pool = tuple(item for item in ids if item in pool)
+    hit_pool = tuple(item for item in ids if item in pool and PROJECT_ID.fullmatch(item))
     if hit_pool:
         return Anchor(True, "evidence_id", hit_pool, ids, raw)
+    if ids and all(code.startswith("K") for code in ids):
+        # 知识块也带「第 N 行」。禁止把知识的行号嫁接到恰好同一行的项目资料。
+        return _fail(raw, ids, "unknown_id")
 
     if ids and material:
-        hit_material = tuple(item for item in ids if item in material)
+        material_ids = set(_ID_PATTERN.findall(material))
+        hit_material = tuple(item for item in ids
+                             if item in material_ids and _exists_in_project(item, raw_texts))
         if hit_material:
             return Anchor(True, "material_id", hit_material, ids, raw)
 
@@ -213,6 +240,10 @@ def resolve(evidence_text: Any, *, evidence_ids: Iterable[str], material: str,
     # 「第1段」会命中弱定位，而「第四部分」本来能落到小节序号（更强），
     # 结果把 6.0 分那条的证据强度无谓拉低了。
     segments = [seg.strip() for seg in _SEGMENT_SPLIT.split(text) if seg.strip()]
+    if raw_texts and _LINE_NO.search(text):
+        labels = Counter(doc_label(name).casefold() for name in raw_texts)
+        if any(count > 1 and _names_file(text, label) for label, count in labels.items()):
+            return _fail(raw, ids, "line_unverifiable")
     for matcher, kind in (
         (lambda seg: _match_chunk_locator(seg, chunks), "evidence_locator"),
         (lambda seg: _match_ordinal_section(seg, material, ordinals), "section_ordinal"),
@@ -243,7 +274,7 @@ def _known_files(chunks: Optional[Sequence[Any]], raw_texts: Optional[Dict[str, 
     for chunk in chunks or ():
         if isinstance(chunk, dict):
             label = doc_label(chunk.get("source") or "")
-            if label:
+            if label and chunk.get("kind") != "knowledge":
                 names.add(label.casefold())
     for source in (raw_texts or {}, line_counts or {}):
         for name in source:
@@ -253,11 +284,20 @@ def _known_files(chunks: Optional[Sequence[Any]], raw_texts: Optional[Dict[str, 
     return names
 
 
+def _names_file(text: str, label: str) -> bool:
+    """完整文件名才匹配，防止 a.txt 命中 data.txt 或 a.txt.bak。"""
+    if not label:
+        return False
+    return bool(re.search(
+        r"(?:^|[^\w.-]|见|依据|参考|来自|材料|资料|文件|文档)" + re.escape(label)
+        + r"(?![A-Za-z0-9_.])", text, re.I,
+    ))
+
+
 def _cited_file(text: str, known: set) -> Optional[str]:
     """引用里点名的文件（只认已知文件）；没点名返回 None。"""
-    normalized = _ALNUM_CJK.sub("", text).lower()
-    for label in known:
-        if label and _ALNUM_CJK.sub("", label).lower() in normalized:
+    for label in sorted(known, key=len, reverse=True):
+        if _names_file(text, label):
             return label
     return None
 
@@ -280,7 +320,7 @@ def _failure_reason(text: str, ids: Sequence[str], material: str,
     known = _known_files(chunks, raw_texts, line_counts)
     if ids and material:
         # 编号写了，但既不在下发池里也不在材料里：编造或串号
-        if not any(identifier in material for identifier in ids):
+        if not set(ids).intersection(_ID_PATTERN.findall(material)):
             return "unknown_id"
     has_number = bool(_LINE_NO.search(text))
     if has_number:
@@ -323,17 +363,18 @@ def _match_chunk_locator(segment: str, chunks: Optional[Sequence[Any]]) -> Optio
     """
     if not chunks:
         return None
-    line = _LINE_NO.search(segment)
+    line = EXTRACTED_LINE.search(segment) or _LINE_NO.search(segment)
     if not line:
         return None
     wanted = int(line.group(1))
-    normalized_segment = _ALNUM_CJK.sub("", segment).lower()
 
     by_line = []
     for chunk in chunks:
-        if not isinstance(chunk, dict):
+        if (not isinstance(chunk, dict) or chunk.get("kind") == "knowledge"
+                or not PROJECT_ID.fullmatch(str(chunk.get("id") or ""))):
             continue
-        found = _LINE_NO.search(str(chunk.get("locator") or ""))
+        locator = str(chunk.get("locator") or "")
+        found = EXTRACTED_LINE.search(locator) or _LINE_NO.search(locator)
         if not found or int(found.group(1)) != wanted:
             continue
         by_line.append(chunk)
@@ -342,10 +383,9 @@ def _match_chunk_locator(segment: str, chunks: Optional[Sequence[Any]]) -> Optio
 
     named = []
     for chunk in by_line:
-        source = _ALNUM_CJK.sub("", str(chunk.get("source") or "")).lower()
-        if source and source in normalized_segment:
+        if _names_file(segment, doc_label(chunk.get("source"))):
             named.append(chunk)
-    if named:
+    if len(named) == 1:
         return str(named[0].get("id") or "") or None
 
     # 引用里明确写了别的文件名，却没有一个 chunk 对得上 → 不落地
@@ -379,13 +419,13 @@ def doc_label(name: str) -> str:
 
 
 def doc_line_counts(raw_texts: Optional[Dict[str, Any]]) -> Dict[str, int]:
-    """原文 → {文件名(去前缀): 非空行数}。只数非空行，避免末尾空行把范围放大。"""
+    """与分块的物理行号一致。相同显示名不做弱定位，以免跨文件误判。"""
     counts: Dict[str, int] = {}
     for name, text in (raw_texts or {}).items():
         label = doc_label(name)
         if not label:
             continue
-        counts[label] = len([line for line in str(text or "").splitlines() if line.strip()])
+        counts[label] = 0 if label in counts else len(str(text or "").rstrip().splitlines())
     return counts
 
 
@@ -411,7 +451,18 @@ def _match_material_locator(segment: str, raw_texts: Optional[Dict[str, Any]],
     if wanted < 1:
         return None
 
-    counts = doc_line_counts(raw_texts)
+    if raw_texts:
+        matches = [(doc_label(name), str(text or "")) for name, text in raw_texts.items()
+                   if _names_file(segment, doc_label(name))]
+        if len(matches) != 1:
+            return None
+        label, text = matches[0]
+        lines = text.splitlines()
+        if wanted <= len(lines) and lines[wanted - 1].strip():
+            return f"{label}:第{wanted}行"
+        return None
+
+    counts = {}
     for name, total in (line_counts or {}).items():
         try:
             value = int(total)
@@ -419,12 +470,10 @@ def _match_material_locator(segment: str, raw_texts: Optional[Dict[str, Any]],
             continue
         counts.setdefault(doc_label(name), value)
 
-    normalized_segment = _ALNUM_CJK.sub("", segment).lower()
     for label, total in counts.items():
         if not label or total <= 0:
             continue
-        source = _ALNUM_CJK.sub("", label).lower()
-        if not source or source not in normalized_segment:
+        if not _names_file(segment, label):
             continue
         if 1 <= wanted <= total:
             return f"{label}:第{wanted}行"

@@ -1,23 +1,20 @@
 """Step evidence from authorized uploads and the administrator-maintained knowledge base.
 
-排序方式（Batch 7 起）：BM25 + 中文二元组，查询由「步骤意图」构成。
-改造前是「步骤固定词表命中计数」，两个硬伤：长句套话命中词多所以排前面；同分时按原文顺序，
-等于把相关性交给了文件排列。基线（tests/rag_eval）测得 Recall@3 = 0.172、查询无关性 = 1.0。
-
-保持不变的部分（有意为之）：
-  - 返回条数仍是「项目资料 3 条 + 知识库 2 条」——本批只改排序，不改预算，
-    这样基线对比才是干净的；条数是下一个可单独测量的杠杆（见 PROJECT_LIMIT）。
-  - 返回结构仍是 {id, source, locator, kind, text}，调用方与前端无需改动。
-  - 按 kind 去重、按规范化文本去重、证据编号规则全部沿用。
+默认按步骤意图和取证面融合 BM25 分数，末条项目证据优先补充未覆盖的数值字段。
+显式查询按传入问题单独检索。两种路径均按规范化文本去重，并保留原文编号和位置。
+项目与知识库分别计数，默认上限为 3 和 2 条。第 7 步可按小项目的材料量扩大覆盖范围。
 """
 import re
-from pathlib import Path
+from functools import lru_cache
 from typing import Dict, List, Optional, Tuple
 
 from sqlalchemy import or_
 
 from backend.models.user_models import KnowledgeBase
 from backend.services import retrieval
+from backend.services.evidence_anchor import (
+    CHUNK_SIZE, EXTRACTED_LINE, LOCATION_PREFIXES, MAX_INDEX_CHARS_PER_DOC, PROJECT_ID, doc_label,
+)
 
 # 返回条数。只改排序、不改预算，基线的提升才归因于排序本身。
 PROJECT_LIMIT = 3
@@ -37,9 +34,6 @@ ADAPTIVE_PROJECT_STEPS = (7,)
 PROJECT_CHAR_BUDGET = 6000
 # 整份下发也要有条数上限：几千个短块会把提示词撑爆。
 MAX_ADAPTIVE_PROJECT_BLOCKS = 40
-# 单份文件进入索引的最大字符数。超出部分不再静默消失——会写进 warnings。
-# 原来的 100_000 是无提示截断，与 Batch 5 修的是同一类问题。
-MAX_INDEX_CHARS_PER_DOC = 300_000
 INDEX_CACHE_SIZE = 4
 # 步骤词表保留为「排序上的轻微偏好」，权重远小于 BM25，不再决定排序。
 STEP_TERM_BOOST = 1.05
@@ -82,8 +76,7 @@ STEP_QUERIES = {
     14: "最终报告 结论 责任单位 整改要求 数据来源",
 }
 
-# 每步三个「取证面」。证据预算只有 3 条，让 3 个不同的面各占一条，
-# 比让一个笼统的查询句把关——Batch 7 的 2×2 诊断说明：查询是瓶颈，不是排序。
+# 每步三个「取证面」。各面按相关性加权，不强制每面占一条。
 # 这三个面按绩效评价的通用结构写（资金 / 实施 / 结果），不针对某份具体资料，
 # 换一份语料仍然成立——这一点很重要，否则就是对着评估集调参。
 STEP_SUBQUERIES = {
@@ -103,7 +96,7 @@ STEP_SUBQUERIES = {
     14: ("结论 等级 总分 评价意见", "问题 建议 责任单位 整改要求", "数据来源 依据 附件 出处"),
 }
 
-_INDEX_CACHE: Dict[tuple, retrieval.BM25Index] = {}
+_INDEX_FIELDS = ("id", "source", "locator", "kind", "text", "step_number")
 
 
 def _chunks(source_id, source, text, kind, step_number=None):
@@ -111,14 +104,17 @@ def _chunks(source_id, source, text, kind, step_number=None):
     for line_no, line in enumerate(text.splitlines(), 1):
         if not line.strip():
             continue
-        if line.startswith(("【PDF 第", "=== ", "# ")):
+        if line.startswith(LOCATION_PREFIXES):
             location = line.strip("#= ")
             continue
-        for offset in range(0, len(line), 480):
+        for offset in range(0, len(line), CHUNK_SIZE):
+            fragment = line[offset:offset + CHUNK_SIZE].strip()
+            if not fragment:
+                continue
             yield {
-                "id": f"{source_id}-{line_no}-{offset // 480 + 1}",
+                "id": f"{source_id}-{line_no}-{offset // CHUNK_SIZE + 1}",
                 "source": source, "locator": f"{location + ' · ' if location else ''}提取文本第{line_no}行",
-                "kind": kind, "text": line[offset:offset + 480].strip(),
+                "kind": kind, "text": fragment,
                 "step_number": step_number,
             }
 
@@ -140,7 +136,7 @@ def _note_truncation(state, name, truncated_chars):
 def _project_chunks(state, name_filter=None) -> List[dict]:
     chunks: List[dict] = []
     for number, (name, content) in enumerate((state.get("all_raw_texts") or {}).items(), 1):
-        label = re.sub(r"^u\d+_[a-f0-9]{32}_", "", Path(name).name)
+        label = doc_label(name)
         text = content or ""
         if len(text) > MAX_INDEX_CHARS_PER_DOC:
             _note_truncation(state, label, len(text) - MAX_INDEX_CHARS_PER_DOC)
@@ -164,18 +160,14 @@ def _knowledge_chunks(db, step) -> List[dict]:
     return chunks
 
 
-def _cached_index(key: tuple, chunks: List[dict]) -> retrieval.BM25Index:
-    index = _INDEX_CACHE.get(key)
-    if index is None:
-        index = retrieval.build_index(chunks)
-        if len(_INDEX_CACHE) >= INDEX_CACHE_SIZE:
-            _INDEX_CACHE.pop(next(iter(_INDEX_CACHE)))
-        _INDEX_CACHE[key] = index
-    return index
+@lru_cache(maxsize=INDEX_CACHE_SIZE)
+def _cached_index(scope: tuple, rows: tuple) -> retrieval.BM25Index:
+    """按用户、会话和完整索引输入隔离。不可变行与索引共享原字符串。"""
+    return retrieval.build_index(dict(zip(_INDEX_FIELDS, row)) for row in rows)
 
 
 def clear_index_cache():
-    _INDEX_CACHE.clear()
+    _cached_index.cache_clear()
 
 
 def step_query(state, step: int, extra: str = "") -> str:
@@ -213,6 +205,8 @@ def _ordered(mapping: Dict[str, Tuple[float, retrieval.IndexedChunk]]):
 def _pick(ordered_items, project_limit: int, knowledge_limit: int) -> List[dict]:
     chosen, seen = [], set()
     for kind, limit in (("project", project_limit), ("knowledge", knowledge_limit)):
+        if limit <= 0:
+            continue
         count = 0
         for _, chunk in ordered_items:
             normalized = _norm_text(chunk.text)
@@ -232,6 +226,44 @@ def _rank(index: retrieval.BM25Index, query: str, step: int,
     return _pick(_ordered(_score_map(index, query, step)), project_limit, knowledge_limit)
 
 
+_FIELD_LABEL = re.compile(r"^([^：:\r\n]+)[:：]\s*(\S.*)$")
+
+
+def _prefer_uncovered_field(ordered, phrases: set[str], limit: int) -> None:
+    """仅在最后一条项目证据重复已覆盖主题时，优先保留一个新字段的原始数值。"""
+    if limit < 2 or len(ordered) <= limit:
+        return
+    seen, covered = set(), set()
+    for position, (score, chunk) in enumerate(ordered):
+        if chunk.kind != "project":
+            continue
+        normalized = _norm_text(chunk.text)
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        topics = {term for term in phrases if term in chunk.text}
+        if len(seen) < limit:
+            covered.update(topics)
+            continue
+        if not topics or not topics <= covered:
+            return
+        if re.search(r"\d", chunk.text) or _FIELD_LABEL.match(chunk.text):
+            return
+        # 候选至少保留末条一半的相关分，并精确匹配字段名。原块和知识库相对顺序保持不变。
+        missing = phrases - covered
+        for i in range(position + 1, len(ordered)):
+            candidate_score, candidate = ordered[i]
+            if candidate_score < score / 2:
+                break
+            if candidate.kind != "project":
+                continue
+            field = _FIELD_LABEL.match(candidate.text)
+            if field and field[1].strip() in missing and re.search(r"\d", field[2]):
+                ordered.insert(position, ordered.pop(i))
+                break
+        return
+
+
 def _plan_rank(index: retrieval.BM25Index, state, step: int,
                project_limit: int, knowledge_limit: int) -> List[dict]:
     """多查询**软融合**：基础分 + 各取证面分数的加权，再按融合分排序。
@@ -240,17 +272,22 @@ def _plan_rank(index: retrieval.BM25Index, state, step: int,
     3 个槽位被 3 个不同的面占住，反而挤掉了基础查询本来能命中的那条。
     软融合保留了「一个块同时匹配多个面就被抬高」的好处，又不强制分槽。
     """
-    base_map = _score_map(index, step_query(state, step), step)
+    query = step_query(state, step)
+    base_map = _score_map(index, query, step)
     fused: Dict[str, Tuple[float, retrieval.IndexedChunk]] = dict(base_map)
 
-    for facet in STEP_SUBQUERIES.get(step, ()):
+    facets = STEP_SUBQUERIES.get(step, ())
+    for facet in facets:
         for chunk_id, (score, chunk) in _score_map(index, facet, step, limit=20).items():
             previous = fused.get(chunk_id)
             if previous is None:
                 fused[chunk_id] = (FACET_WEIGHT * score, chunk)
             else:
                 fused[chunk_id] = (previous[0] + FACET_WEIGHT * score, chunk)
-    return _pick(_ordered(fused), project_limit, knowledge_limit)
+    ordered = _ordered(fused)
+    if FACET_WEIGHT > 0 and facets:
+        _prefer_uncovered_field(ordered, set(" ".join((query, *facets)).split()), project_limit)
+    return _pick(ordered, project_limit, knowledge_limit)
 
 
 def _legacy_rank(state, step: int, project_limit: int, knowledge_limit: int,
@@ -267,6 +304,8 @@ def _legacy_rank(state, step: int, project_limit: int, knowledge_limit: int,
 
     seen, selected = set(), []
     for kind, limit in (("project", project_limit), ("knowledge", knowledge_limit)):
+        if limit <= 0:
+            continue
         count = 0
         for _, hit in candidates:
             normalized = re.sub(r"\s+", "", hit["text"]).casefold()
@@ -303,7 +342,7 @@ def retrieve_step_evidence(db, state, step, include_knowledge=False, query=None,
                           context_radius: Optional[int] = None):
     """返回一组可定位的原文摘录，项目资料与通用知识分开计数。
 
-    query 为空 → 线上路径：按「取证面」多查询选证据（每面一条），再用步骤意图补满；
+    query 为空 → 线上路径：步骤意图和多个取证面的分数加权，再检查末条的主题覆盖；
     query 显式传入 → 单查询排序（评估的「问题模式」用它量上限，也方便外部按需检索）。
     """
     project_limit = PROJECT_LIMIT if project_limit is None else project_limit
@@ -323,12 +362,9 @@ def retrieve_step_evidence(db, state, step, include_knowledge=False, query=None,
         adaptive = widened > project_limit
         project_limit = widened
 
-    key = (
-        tuple((hit["id"], len(hit["text"])) for hit in project),
-        step if include_knowledge else None,
-        tuple((hit["id"], len(hit["text"])) for hit in knowledge),
-    )
-    index = _cached_index(key, project + knowledge)
+    scope = (state.get("user_id"), state.get("session_id"), step if include_knowledge else None)
+    rows = tuple(tuple(hit.get(key) for key in _INDEX_FIELDS) for hit in project + knowledge)
+    index = _cached_index(scope, rows)
 
     text_query = explicit or step_query(state, step)
     if not index.known_tokens(text_query):
@@ -372,9 +408,6 @@ def _augment_with_unscored(ranked: List[dict], project: List[dict], target: int)
     return kept
 
 
-_LINE_NO = re.compile(r"第(\d+)行")
-
-
 def _expand_context(hits: List[dict], state: dict,
                     radius: Optional[int] = None) -> List[dict]:
     """给每条项目证据补上前后各 CONTEXT_RADIUS 行，返回**副本**（不改进度缓存）。
@@ -382,22 +415,44 @@ def _expand_context(hits: List[dict], state: dict,
     编号与 locator 原样保留 —— 扩的只是"可读范围"，不是放宽引用判定。
     """
     radius = CONTEXT_RADIUS if radius is None else max(0, int(radius))
-    docs = state.get("all_raw_texts") or {}
+    if not radius:
+        return hits
+    docs = tuple((state.get("all_raw_texts") or {}).items())
+    split_docs = {}
+    # 保留每个命中的原块，余下预算才分给邻行，避免小材料逐行重复扩写。
+    remaining = max(0, PROJECT_CHAR_BUDGET - sum(
+        len(hit["text"]) for hit in hits if hit.get("kind") == "project"
+    ))
     expanded: List[dict] = []
     for hit in hits:
-        if hit.get("kind") != "project":
+        code = PROJECT_ID.fullmatch(hit.get("id") or "")
+        match = EXTRACTED_LINE.search(hit.get("locator") or "")
+        if hit.get("kind") != "project" or not code or not match or not remaining:
             expanded.append(hit)
             continue
-        doc = docs.get(hit.get("source") or "")
-        match = _LINE_NO.search(hit.get("locator") or "")
-        if not doc or not match:
+        number = int(code.group(1))
+        if number > len(docs) or doc_label(docs[number - 1][0]) != hit.get("source"):
             expanded.append(hit)
             continue
-        lines = doc.splitlines()
+        if number not in split_docs:
+            text = docs[number - 1][1] or ""
+            split_docs[number] = text[:MAX_INDEX_CHARS_PER_DOC].splitlines()
+        lines = split_docs[number]
         index = int(match.group(1)) - 1
-        low = max(0, index - radius)
-        high = min(len(lines), index + radius + 1)
-        expanded.append({**hit, "text": "\n".join(lines[low:high])})
+        if not 0 <= index < len(lines) or len(lines[index]) > CHUNK_SIZE:
+            expanded.append(hit)
+            continue
+        # 长行保持原始切片。邻行只摘连续的原文字段，不绕过过长的行拼接远处文本。
+        budget = min(radius * CHUNK_SIZE, remaining // 2)
+        before = "\n".join(lines[max(0, index - radius):index] + [""])
+        after = "\n".join([""] + lines[index + 1:index + radius + 1])
+        context = (before[-budget:] if budget else "") + lines[index] + after[:budget]
+        extra = len(context) - len(hit["text"])
+        if extra > remaining:
+            expanded.append(hit)
+            continue
+        remaining -= extra
+        expanded.append({**hit, "text": context})
     return expanded
 
 

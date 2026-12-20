@@ -25,7 +25,7 @@ _CJK = r"\u4e00-\u9fff"
 _TOKEN_STRIP = re.compile(r"[\s\u3000]+")
 # 金额里的千分位属于书写习惯，不是语义：「4,860」与「4860」必须是同一个词
 _THOUSANDS = re.compile(r"(?<=\d),(?=\d)")
-_ASCII_RUN = re.compile(r"[a-z0-9]+")
+_TOKEN_RUN = re.compile(rf"[{_CJK}]{{2,}}|[a-z0-9]+")
 
 
 def _normalize(text: str) -> str:
@@ -38,22 +38,13 @@ def tokenize(text: str) -> List[str]:
     单字中文不入索引：中文单字几乎无区分度（"的""项""目"），会把 BM25 的 idf 拉平。
     查询侧同理，所以「一句话只有一个字」这种退化查询只能靠回退路径处理。
     """
-    normalized = _normalize(text)
-    if not normalized:
-        return []
     tokens: List[str] = []
-    run = ""
-    for index, char in enumerate(normalized):
-        if re.match(f"[{_CJK}]", char):
-            if run:
-                tokens.extend(_ASCII_RUN.findall(run))
-                run = ""
-            if index + 1 < len(normalized) and re.match(f"[{_CJK}]", normalized[index + 1]):
-                tokens.append(normalized[index:index + 2])
+    # 按连续段匹配，避免对同一汉字反复运行正则。标点和单字仍然隔开相邻词。
+    for run in _TOKEN_RUN.findall(_normalize(text)):
+        if run.isascii():
+            tokens.append(run)
         else:
-            run += char
-    if run:
-        tokens.extend(_ASCII_RUN.findall(run))
+            tokens.extend(run[i:i + 2] for i in range(len(run) - 1))
     return tokens
 
 
@@ -98,13 +89,16 @@ class BM25Index:
         }
 
     def score(self, query: str, index: int) -> float:
+        return self._score_tokens(set(tokenize(query)), index)
+
+    def _score_tokens(self, tokens: Iterable[str], index: int) -> float:
         counts = self.doc_tokens[index]
         if not counts:
             return 0.0
         length = self.doc_len[index] or 1
         norm = K1 * (1 - B + B * length / (self.avg_len or 1))
         total = 0.0
-        for token in set(tokenize(query)):
+        for token in tokens:
             tf = counts.get(token)
             if not tf:
                 continue
@@ -112,8 +106,14 @@ class BM25Index:
         return total
 
     def search(self, query: str, limit: int = 30) -> List[Tuple[float, IndexedChunk]]:
-        scored = [(self.score(query, index), chunk) for index, chunk in enumerate(self.chunks)]
-        scored = [item for item in scored if item[0] > 0]
+        # 语料外的词在每一块上贡献均为零，只过滤一次。保持原有求和顺序及同分规则。
+        tokens = tuple(token for token in set(tokenize(query)) if token in self.idf)
+        if not tokens:
+            return []
+        scored = [
+            (score, chunk) for index, chunk in enumerate(self.chunks)
+            if (score := self._score_tokens(tokens, index)) > 0
+        ]
         scored.sort(key=lambda item: (-item[0], item[1].id))
         return scored[:limit]
 

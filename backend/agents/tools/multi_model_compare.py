@@ -5,7 +5,6 @@
 from typing import List, Dict, Any, Optional, Callable
 from datetime import datetime
 from loguru import logger
-import asyncio
 import time
 
 from backend.utils.llm_helper import get_supported_models, get_model_provider
@@ -48,7 +47,7 @@ class MultiModelCompareService:
         Args:
             prompt: 用户提示词
             system_prompt: 系统提示词
-            chat_function: 对话函数，接受(model_name, messages)返回response_text
+            chat_function: 对话函数，接受(model_name, prompt, system_prompt)返回response_text
                            如果不提供，则使用内置的BaseAgent
 
         Returns:
@@ -61,33 +60,39 @@ class MultiModelCompareService:
         errors: Dict[str, str] = {}
 
         if chat_function is None:
-            # 使用内置的BaseAgent逐模型调用
-            from backend.agents.base_agent import BaseAgent
-            for model_name in self.model_names:
-                try:
-                    agent = BaseAgent(
-                        session_id=None,
-                        model_name=model_name,
-                        temperature=self.temperature,
-                        top_p=self.top_p,
-                    )
-                    result = agent.chat(prompt, use_memory=False)
-                    if result.get("success"):
-                        individual_outputs[model_name] = result["message"]
-                    else:
-                        errors[model_name] = result.get("error", "未知错误")
-                    agent.close()
-                except Exception as e:
-                    errors[model_name] = str(e)
-                    logger.error(f"模型 {model_name} 调用失败: {e}")
-        else:
-            # 使用提供的回调函数
-            for model_name in self.model_names:
-                try:
-                    response = chat_function(model_name, prompt, system_prompt)
-                    individual_outputs[model_name] = response
-                except Exception as e:
-                    errors[model_name] = str(e)
+            from langchain_core.messages import HumanMessage, SystemMessage
+            from backend.agents.base_agent import BaseAgent, build_llm_for
+
+            def chat_function(name, human, system):
+                if not system:
+                    # 兼容直接使用比较工具、未提供系统提示词的旧调用方。
+                    agent = BaseAgent(model_name=name, temperature=self.temperature,
+                                      top_p=self.top_p, max_tokens=self.max_tokens)
+                    try:
+                        result = agent.chat(human, use_memory=False)
+                        if not result.get("success"):
+                            raise RuntimeError(result.get("error") or "候选生成失败")
+                        return result["message"]
+                    finally:
+                        agent.close()
+                messages = [SystemMessage(content=system)]
+                messages.append(HumanMessage(content=human))
+                llm = build_llm_for(name, self.temperature, self.top_p, self.max_tokens)
+                return llm.invoke(messages).content
+
+        from backend.services.progress_bus import WorkflowCancelled
+
+        for model_name in dict.fromkeys(self.model_names):
+            try:
+                response = chat_function(model_name, prompt, system_prompt)
+                if not isinstance(response, str) or not response.strip():
+                    raise ValueError("模型未返回有效内容")
+                individual_outputs[model_name] = response
+            except WorkflowCancelled:
+                raise
+            except Exception as exc:
+                errors[model_name] = str(exc) or type(exc).__name__
+                logger.warning("模型候选调用失败 {} ({})", model_name, type(exc).__name__)
 
         elapsed = time.time() - start_time
 

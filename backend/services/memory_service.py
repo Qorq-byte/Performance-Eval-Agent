@@ -24,7 +24,7 @@ class MemoryService:
     
     # ==================== 会话管理 ====================
     
-    def create_session(self, session_id: str, user_id: Optional[str] = None) -> UserSession:
+    def create_session(self, session_id: str, user_id: Optional[str] = None, *, commit: bool = True) -> UserSession:
         """创建新会话"""
         session = UserSession(
             session_id=session_id,
@@ -33,9 +33,11 @@ class MemoryService:
             is_active=True
         )
         self.db.add(session)
-        self.db.commit()
-        self.db.refresh(session)
-        logger.info(f"创建新会话: {session_id}")
+        if commit:
+            self.db.commit()
+            self.db.refresh(session)
+        else:
+            self.db.flush()
         return session
     
     def get_session(self, session_id: str) -> Optional[UserSession]:
@@ -60,9 +62,11 @@ class MemoryService:
         session_id: str,
         role: str,
         content: str,
-        tokens: int = 0
+        tokens: int = 0,
+        *,
+        commit: bool = True,
     ) -> ShortTermMemory:
-        """添加短期记忆（对话消息）"""
+        """添加一条消息。成对保存问答时由外部事务统一提交。"""
         memory = ShortTermMemory(
             session_id=session_id,
             role=role,
@@ -71,8 +75,9 @@ class MemoryService:
             created_at=datetime.now(timezone.utc)
         )
         self.db.add(memory)
-        self.db.commit()
-        self.db.refresh(memory)
+        if commit:
+            self.db.commit()
+            self.db.refresh(memory)
         return memory
     
     def get_recent_memories(
@@ -84,7 +89,7 @@ class MemoryService:
         return self.db.query(ShortTermMemory).filter(
             ShortTermMemory.session_id == session_id
         ).order_by(
-            ShortTermMemory.created_at.desc()
+            ShortTermMemory.created_at.desc(), ShortTermMemory.id.desc()
         ).limit(limit).all()
     
     def get_conversation_history(
@@ -92,16 +97,11 @@ class MemoryService:
         session_id: str,
         limit: int = 50
     ) -> List[Dict[str, str]]:
-        """获取对话历史（格式化为LLM可用格式）"""
-        memories = self.db.query(ShortTermMemory).filter(
-            ShortTermMemory.session_id == session_id
-        ).order_by(
-            ShortTermMemory.created_at.asc()
-        ).limit(limit).all()
-        
+        """截取最近的消息，再按时间顺序交给模型。相同时间用入库顺序区分。"""
+        memories = self.get_recent_memories(session_id, limit)
         return [
             {"role": m.role, "content": m.content}
-            for m in memories
+            for m in reversed(memories)
         ]
     
     def clear_old_short_term_memories(
@@ -113,7 +113,7 @@ class MemoryService:
         memories = self.db.query(ShortTermMemory).filter(
             ShortTermMemory.session_id == session_id
         ).order_by(
-            ShortTermMemory.created_at.desc()
+            ShortTermMemory.created_at.desc(), ShortTermMemory.id.desc()
         ).all()
         
         if len(memories) > keep_latest:
@@ -154,7 +154,9 @@ class MemoryService:
         memory_type: Optional[str] = None,
         category: Optional[str] = None,
         min_importance: float = 0.3,
-        limit: int = 10
+        limit: int = 10,
+        *,
+        commit: bool = True,
     ) -> List[LongTermMemory]:
         """获取相关的长期记忆"""
         query = self.db.query(LongTermMemory).filter(
@@ -177,7 +179,8 @@ class MemoryService:
         for memory in memories:
             memory.access_count += 1
             memory.last_accessed_at = datetime.now(timezone.utc)
-        self.db.commit()
+        if commit:
+            self.db.commit()
         
         return memories
     

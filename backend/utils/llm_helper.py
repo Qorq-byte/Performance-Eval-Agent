@@ -6,6 +6,14 @@ from typing import Dict, List, Optional
 from loguru import logger
 
 
+def key_present(key: str | None) -> bool:
+    """占位值、空白和管理界面的掩码都不代表已经配置。"""
+    value = (key or "").strip().lower()
+    return bool(value and not value.startswith(("your_", "your-", "replace_", "replace-", "sk-your",
+                                               "请填写", "changeme", "change_me", "change-me", "<"))
+                and set(value) != {"*"})
+
+
 # 支持的模型列表
 SUPPORTED_MODELS = {
     "openai": {
@@ -136,42 +144,12 @@ def validate_api_key(provider: str, api_key: str) -> bool:
 
 
 def get_model_credentials(model_name: str) -> dict:
-    """
-    根据模型名称返回对应的API密钥和base_url
-    统一管理所有LLM提供商的凭证，避免硬编码
+    """已启用的注册模型与环境配置共用同一个解析入口。"""
+    from backend.services.model_registry import resolve
 
-    Args:
-        model_name: 模型名称
-
-    Returns:
-        包含 api_key 和 base_url 的字典
-    """
-    from backend.config import settings
-    import os
-
-    provider = get_model_provider(model_name)
-
-    if provider == "deepseek":
-        return {
-            "api_key": os.environ.get("DEEPSEEK_API_KEY", "") or settings.DEEPSEEK_API_KEY,
-            "base_url": os.environ.get("DEEPSEEK_BASE_URL", "") or settings.DEEPSEEK_BASE_URL or "https://api.deepseek.com/v1",
-        }
-    elif provider == "openai":
-        return {
-            "api_key": os.environ.get("OPENAI_API_KEY", "") or settings.OPENAI_API_KEY,
-            "base_url": "https://api.openai.com/v1",
-        }
-    elif provider == "anthropic":
-        return {
-            "api_key": os.environ.get("ANTHROPIC_API_KEY", "") or settings.ANTHROPIC_API_KEY,
-            "base_url": "https://api.anthropic.com",
-        }
-    else:
-        # 默认使用通义千问（DashScope 兼容模式）
-        return {
-            "api_key": os.environ.get("DASHSCOPE_API_KEY", "") or settings.DASHSCOPE_API_KEY,
-            "base_url": os.environ.get("DASHSCOPE_BASE_URL", "") or "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        }
+    spec = resolve(model_name)
+    return {"api_key": spec.api_key, "base_url": spec.base_url,
+            "model_id": spec.model_id, "provider": spec.provider}
 
 
 if __name__ == "__main__":

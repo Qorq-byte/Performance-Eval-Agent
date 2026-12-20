@@ -42,15 +42,19 @@ logger.add(
 # lifespan 允许「先 yield 再 await 收尾」，清理定时器才有地方等它真正停下（批次 23）。
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await _on_startup()
+    app.state.ready = False
+    if await _on_startup() is False:
+        raise RuntimeError("应用未就绪，请检查数据库连接和启动配置")
+    app.state.ready = True
     try:
         yield
     finally:
+        app.state.ready = False
         # 用 finally：正常退出、异常退出、被取消，都要把后台任务收干净
         await _on_shutdown()
 
 
-async def _on_startup():
+async def _on_startup() -> bool:
     """应用启动：配置自检 → 建库建表 → 默认管理员/模板 → 清理定时器。"""
     logger.info(f"{settings.APP_NAME} v{settings.APP_VERSION} 启动中...")
 
@@ -62,6 +66,8 @@ async def _on_startup():
         for issue in config_issues:
             logger.warning(f"  ⚠ {issue}")
         logger.warning("=" * 50)
+        if settings.startup_errors():
+            return False
 
     logger.info(f"LangSmith追踪: {'启用' if settings.LANGCHAIN_TRACING_V2 else '禁用'}")
     logger.info(f"默认模型: {settings.DEFAULT_MODEL}")
@@ -118,17 +124,19 @@ async def _on_startup():
                     db2.add(pt)
             db2.commit()
             logger.info("默认Prompt模板已同步到数据库")
-        except Exception as e:
-            logger.warning(f"默认Prompt模板同步失败（非致命）: {e}")
+        except Exception as exc:
+            logger.warning("默认提示词同步失败，将使用内置模板，异常类型 {}", type(exc).__name__)
         finally:
             db2.close()
 
         # ── 启动文件保留清理任务 ──
         # 沿用改前的行为：DB 起不来就不起清理任务（它一样连不上库）
         _start_cleanup_scheduler()
+        return True
 
-    except Exception as e:
-        logger.error(f"数据库初始化失败: {str(e)}")
+    except Exception as exc:
+        logger.error("启动初始化失败，请检查数据库连接和权限，异常类型 {}", type(exc).__name__)
+        return False
 
 
 async def _on_shutdown():
@@ -173,13 +181,18 @@ def _serve_page(path: str, name: str) -> FileResponse:
     resp.headers["Expires"] = "0"
     return resp
 
+def _page_handler(path: str, name: str):
+    """捕获注册表常量，避免 FastAPI 将文件名解释为请求参数。"""
+    def serve():
+        return _serve_page(path, name)
+
+    serve.__name__ = f"page_{name}"
+    return serve
+
+
 def _register_page_routes():
-    """动态注册所有前端页面路由"""
     for route, (path, name) in _PAGE_ROUTES.items():
-        def _handler(p=path, n=name):
-            return _serve_page(p, n)
-        _handler.__name__ = f"page_{name}"
-        app.get(route)(_handler)
+        app.get(route)(_page_handler(path, name))
 
 _register_page_routes()
 
@@ -192,7 +205,8 @@ app.add_middleware(
     allow_headers=["*"],
     # 前端需要读取 request_id 以在报错时告知用户/支持人员；
     # X-Password-Change-Required 用于区分「首登要改密」与「登录失效」两种 403
-    expose_headers=["X-Request-ID", "X-Password-Change-Required"],
+    expose_headers=["X-Request-ID", "X-Password-Change-Required", "X-Export-Blocked",
+                    "Content-Disposition"],
 )
 
 # 请求上下文（最外层）：为每个请求生成/透传 X-Request-ID 并注入日志。
@@ -315,12 +329,22 @@ async def _stop_cleanup_scheduler() -> bool:
 
 @app.get("/health")
 async def health_check():
-    """健康检查接口"""
+    """进程存活探针，无外部调用。服务就绪状态由 /ready 提供。"""
     return {
         "status": "healthy",
         "service": settings.APP_NAME,
         "version": settings.APP_VERSION
     }
+
+
+@app.get("/ready")
+def readiness_check(request: Request):
+    """确认已完成初始化并且数据库可读。同步探针在线程池执行。"""
+    from backend.database import test_connection
+
+    if not getattr(request.app.state, "ready", False) or not test_connection():
+        return JSONResponse(status_code=503, content={"status": "not_ready"})
+    return {"status": "ready"}
 
 
 # 注册路由

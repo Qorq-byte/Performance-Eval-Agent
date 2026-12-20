@@ -1,18 +1,11 @@
-# 测试与 CI 用依赖（批次 28 = C5）
-#
-# 与 `requirements.txt` 的关系：那份是「跑起来需要什么」，用的是 `>=` 区间；
-# 这份是「跑测试需要什么」，全部 `==` 锁死，并且**不含重型推理栈**
-# （torch / transformers / sentence-transformers / chromadb / faiss / onnxruntime）。
-# 原因有两条：
-#   1. 它们只在 `content_indexer` 的函数体里懒加载，测试不触发；
-#   2. torch 一家就 2 GB，装进 CI 只为跑 531 条单测不划算。
-# 需要 RAG 评估（`tests/rag_eval`）时请用完整 requirements.txt 的本地环境。
-#
+# 本地测试与 CI 使用的锁定依赖，部署所需依赖见 requirements.txt。
+# 此集合支持 Python 单测、BM25 检索与聊天上下文评估、临时 SQLite 和本机 HTTP 模型回放。
+# 不包含 torch、transformers、sentence-transformers、chromadb、faiss 或 onnxruntime。
+# 语义检索与真实模型服务的验证另需对应依赖或服务配置。
 Jinja2==3.1.6
 Mako==1.3.12
 MarkupSafe==3.0.3
 PyMySQL==1.1.3
-PyPDF2==3.0.1
 PyPika==0.51.1
 PyYAML==6.0.3
 Pygments==2.20.0

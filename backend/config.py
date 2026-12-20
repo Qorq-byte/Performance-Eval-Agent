@@ -2,28 +2,30 @@
 配置管理模块
 加载环境变量并提供统一的配置访问接口
 """
-from pydantic_settings import BaseSettings
+from pathlib import Path
 from typing import List
+from urllib.parse import quote
+
 from dotenv import load_dotenv
-from urllib.parse import quote_plus
-import os
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# 加载环境变量
-load_dotenv()
+from backend.utils.llm_helper import key_present
 
-# 确保默认数据库名称，防止被系统环境变量覆盖
-os.environ.setdefault("MYSQL_DATABASE", "ai_grade_db")
+# 只读取项目根目录配置。明确提供的进程环境变量优先，避免随工作目录切换配置。
+load_dotenv(Path(__file__).resolve().parents[1] / ".env", encoding="utf-8-sig", override=False)
 
 
 class Settings(BaseSettings):
     """应用配置类"""
+    model_config = SettingsConfigDict(case_sensitive=True, hide_input_in_errors=True)
     
     # Application Settings
     APP_NAME: str = "Performance Eval Agent"
     APP_VERSION: str = "1.0.0"
     DEBUG: bool = False
     HOST: str = "0.0.0.0"
-    PORT: int = 8000
+    PORT: int = Field(default=8000, ge=1, le=65535)
     
     # LLM API Configuration
     OPENAI_API_KEY: str = ""
@@ -33,6 +35,9 @@ class Settings(BaseSettings):
     
     # LLM API Base URLs
     DEEPSEEK_BASE_URL: str = "https://api.deepseek.com/v1"
+    DASHSCOPE_BASE_URL: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    OPENAI_BASE_URL: str = "https://api.openai.com/v1"
+    ANTHROPIC_BASE_URL: str = "https://api.anthropic.com"
     
     # ─── 自定义模型列表（逗号分隔） ───
     QWEN_MODELS: str = "qwen3-max"
@@ -48,7 +53,7 @@ class Settings(BaseSettings):
     
     # Database Configuration
     MYSQL_HOST: str = "localhost"
-    MYSQL_PORT: int = 3306
+    MYSQL_PORT: int = Field(default=3306, ge=1, le=65535)
     MYSQL_USER: str = "root"
     MYSQL_PASSWORD: str = ""
     MYSQL_DATABASE: str = "ai_grade_db"
@@ -58,9 +63,10 @@ class Settings(BaseSettings):
     @property
     def DATABASE_URL(self) -> str:
         """获取MySQL数据库连接URL"""
-        encoded_password = quote_plus(self.MYSQL_PASSWORD)
+        encoded_user = quote(self.MYSQL_USER, safe="")
+        encoded_password = quote(self.MYSQL_PASSWORD, safe="")
         return (
-            f"mysql+pymysql://{self.MYSQL_USER}:{encoded_password}"
+            f"mysql+pymysql://{encoded_user}:{encoded_password}"
             f"@{self.MYSQL_HOST}:{self.MYSQL_PORT}/{self.MYSQL_DATABASE}"
         )
     
@@ -84,27 +90,34 @@ class Settings(BaseSettings):
     MAX_TOKENS: int = 4000
     
     # ─── 连接池配置 ───
-    DB_POOL_SIZE: int = 10
-    DB_POOL_RECYCLE: int = 3600
-    
-    class Config:
-        env_file = ".env"
-        case_sensitive = True
+    DB_POOL_SIZE: int = Field(default=10, ge=1)
+    DB_POOL_RECYCLE: int = Field(default=3600, ge=-1)
+
+    @field_validator("JWT_SECRET_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+                     "DASHSCOPE_API_KEY", "DEEPSEEK_API_KEY", "LANGCHAIN_API_KEY")
+    @classmethod
+    def _drop_placeholder(cls, value: str) -> str:
+        return value if key_present(value) else ""
     
     def get_allowed_origins(self) -> List[str]:
         """获取CORS允许的源列表"""
-        return [origin.strip() for origin in self.ALLOWED_ORIGINS.split(",")]
+        return [origin.strip() for origin in self.ALLOWED_ORIGINS.split(",") if origin.strip()]
+
+    def startup_errors(self) -> list[str]:
+        """缺少认证密钥或数据库凭据时，阻止初始化业务表和管理员。"""
+        issues = []
+        for name in ("MYSQL_HOST", "MYSQL_USER", "MYSQL_DATABASE", "MYSQL_PASSWORD", "JWT_SECRET_KEY"):
+            if not key_present(getattr(self, name)):
+                issues.append(f"{name} 未配置或仍为示例值")
+        return issues
 
     def validate_required_settings(self) -> list[str]:
         """校验生产环境必需的配置项，返回缺失项的列表"""
-        issues = []
-        if not self.JWT_SECRET_KEY:
-            issues.append("JWT_SECRET_KEY 未配置")
-        if not self.MYSQL_PASSWORD:
-            issues.append("MYSQL_PASSWORD 未配置")
-        if not self.DASHSCOPE_API_KEY and not self.OPENAI_API_KEY and not self.DEEPSEEK_API_KEY:
-            issues.append("至少需要一个LLM API Key")
-        if not self.SECRET_ENCRYPTION_KEY:
+        issues = self.startup_errors()
+        if not any(map(key_present, (self.DASHSCOPE_API_KEY, self.OPENAI_API_KEY,
+                                     self.DEEPSEEK_API_KEY, self.ANTHROPIC_API_KEY))):
+            issues.append("环境变量中未配置 LLM API Key，请确认已在管理后台配置可用模型")
+        if not key_present(self.SECRET_ENCRYPTION_KEY):
             issues.append(
                 "SECRET_ENCRYPTION_KEY 未配置（管理后台的 API Key 将以明文存库；"
                 "生成方式：python -m backend.services.secret_box）"

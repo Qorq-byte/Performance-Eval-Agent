@@ -52,21 +52,20 @@ def init_db():
         # create_all 只建新表，不给已存在的表补列；老库升级靠这段幂等补丁（批次 24）
         from backend.utils.schema_patches import apply_schema_patches
         apply_schema_patches(engine)
-    except Exception as e:
-        logger.error(f"数据库初始化失败: {str(e)}")
+    except Exception as exc:
+        logger.error("数据库初始化失败，异常类型 {}", type(exc).__name__)
         raise
 
 
-def test_connection():
-    """
-    测试数据库连接
-    """
+def test_connection() -> bool:
+    """只读检查，查询失败也必须把连接归还给池。"""
     try:
         db = SessionLocal()
-        db.execute(text("SELECT 1"))
-        db.close()
-        logger.info("数据库连接测试成功")
+        try:
+            db.execute(text("SELECT 1"))
+        finally:
+            db.close()
         return True
-    except Exception as e:
-        logger.error(f"数据库连接测试失败: {str(e)}")
+    except Exception as exc:
+        logger.error("数据库连接测试失败，异常类型 {}", type(exc).__name__)
         return False

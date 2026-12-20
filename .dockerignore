@@ -31,6 +31,21 @@ env/
 .env
 .env.local
 .env.*.local
+.env.*
+!.env.example
+.backup/
+.gstack/
+.workbuddy/
+.e2e_credentials.json
+.venv_ci/
+*.sql
+*.sql.gz
+*.dump
+/*.docx
+/gen_interview_doc.py
+/wf_e2e_*
+/fe_*sample*.txt
+/_api_test_sample.txt
 
 # Data directories (created at runtime)
 backend/data/
@@ -41,6 +56,7 @@ frontend/avatars/
 templates/indicator_templates.json
 
 # Documentation
+docs/
 README*.md
 *.md
 
@@ -53,6 +69,7 @@ Thumbs.db
 logs/
 
 # Testing
+tests/
 .pytest_cache/
 .coverage
 htmlcov/

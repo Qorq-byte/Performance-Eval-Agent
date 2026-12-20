@@ -68,6 +68,8 @@ Thumbs.db
 # E2E / 探针运行产物
 wf_e2e_log.txt
 wf_e2e_result.json
+workflow-evaluation.json
+/docs/optimization/evidence/*.png
 fe_wf_sample.txt
 _api_test_sample.txt
 fe_sample_upload.txt

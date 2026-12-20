@@ -23,9 +23,10 @@ def main():
     if not token:
         print("请设置 AI_GRADE_PROBE_TOKEN（隔离环境的访问令牌）")
         return 1
+    file_path = os.environ.get("AI_GRADE_PROBE_FILE")
     body = json.dumps({
         "project_name": "SSE流式探测项目",
-        "file_paths": [],
+        "file_paths": [file_path] if file_path else [],
         "model_name": "deepseek-chat",
         "comparison_mode": "single",
         "temperature_profile": "normal",
@@ -40,6 +41,7 @@ def main():
     print(f"[{time.time()-t0:6.1f}s] 响应状态: {resp.status}", flush=True)
     if resp.status != 200:
         print(resp.read(500))
+        conn.close()
         return 1
 
     seen_steps = set()
@@ -85,9 +87,12 @@ def main():
             break
 
     conn.close()
-    elapsed_first = first_event_t - 0 if first_event_t is not None else None
-    print(f"首个事件到达于 {elapsed_first:.1f}s", flush=True)
-    ok = first_event_t is not None and len(seen_steps) >= 3
+    if first_event_t is not None:
+        print(f"首个事件到达于 {first_event_t:.1f}s", flush=True)
+    # 已读到整条流的结束事件，无法证明断开连接后剩余步骤仍会运行。
+    ok = (first_event_t is not None and {1, 2, 3}.issubset(seen_steps)
+          and not any(kind == "complete" for _, kind in events)
+          and len(events) >= 3 and events[2][0] - events[0][0] >= 0.1)
     print("结论:", "服务端SSE实时推送正常" if ok else "事件未实时到达（可能被缓冲）", flush=True)
     return 0 if ok else 1
 

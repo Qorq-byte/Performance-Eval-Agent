@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 工作流端到端测试：上传 → start-stream(SSE) → 14步完成 → 导出/问卷/评分/报告页端点
-用法: python wf_e2e.py
+推荐通过 python tests/run_isolated_smoke.py 启动独立回放。单独运行前按 _e2e_auth.py 配置测试地址和账号。
 """
 import json
 import sys
@@ -17,7 +17,8 @@ except Exception:
 
 import requests
 
-BASE = "http://127.0.0.1:8000"
+from _e2e_auth import e2e_base_url
+BASE = ""
 RESULT_FILE = "wf_e2e_result.json"
 LOG_FILE = "wf_e2e_log.txt"
 
@@ -55,7 +56,9 @@ def bof(r):
         return {}
 
 
-def main():
+def main(*, on_generated=None):
+    global BASE
+    BASE = e2e_base_url()
     # E2E 专用管理员：admin 已被首登强制改密打标，管理端接口对它 403（见 _e2e_auth.py）
     from _e2e_auth import ensure_e2e_admin
     _user, _pwd = ensure_e2e_admin(BASE)
@@ -82,7 +85,7 @@ def main():
     with open("fe_wf_sample.txt", "rb") as f:
         r = req("POST", "/api/agent/upload", token=token, files={"file": ("fe_wf_sample.txt", f, "text/plain")})
     d = bof(r)
-    if not (d.get("success") and d.get("data", {}).get("file_path")):
+    if not (d.get("success") and d.get("data", {}).get("file_path") and d["data"].get("parse_success")):
         log(f"FAIL 上传失败: {str(d)[:200]}")
         return 1
     file_path = d["data"]["file_path"]
@@ -99,7 +102,7 @@ def main():
         "top_p": 0.9,
     }
     start = time.perf_counter()
-    r = req("POST", "/api/agent/workflow/start-stream", token=token, json_body=body, timeout=None, stream=True)
+    r = req("POST", "/api/agent/workflow/start-stream", token=token, json_body=body, timeout=(10, 300), stream=True)
     if r.status_code != 200:
         log(f"FAIL start-stream 状态码 {r.status_code}: {r.text[:300]}")
         return 1
@@ -164,6 +167,11 @@ def main():
 
     check("SSE流完成事件", completed)
     check("SSE无错误事件", not errored)
+    finished = [e.get("step_number") for e in events if e.get("event") == "step_complete"]
+    check("14 步按顺序各完成一次", finished == list(range(1, 15)), str(finished))
+    seqs = [e["seq"] for e in events if e.get("seq")]
+    check("SSE 序号递增且无遗漏", bool(seqs) and seqs == list(range(seqs[0], seqs[-1] + 1)), str(seqs))
+    check("收到模型增量", any(e.get("event") == "token_delta" and e.get("delta") for e in events))
     if not session_id:
         with open(RESULT_FILE, "w", encoding="utf-8") as f:
             json.dump(results, f, ensure_ascii=False, indent=2)
@@ -185,17 +193,26 @@ def main():
     d = bof(r)
     ok = d.get("success") and d.get("data", {}).get("content")
     check("GET workflow/report", ok, f"content_len={len(d.get('data', {}).get('content', ''))}")
+    report_revision = (d.get("data") or {}).get("revision")
+    original_report = (d.get("data") or {}).get("content") or ""
+    check("报告提供修订版本", bool(report_revision))
+    if completed and original_report and on_generated:
+        on_generated(session_id, original_report, elapsed, sample)
 
     # 5. 保存报告（报告页“保存”按钮）
     r = req("POST", "/api/agent/workflow/save-report", token=token,
-            json_body={"session_id": session_id, "content": "【测试】报告内容已由前端保存。\n\n一、概述\n这是联通性测试。"})
+            json_body={"session_id": session_id, "revision": report_revision,
+                       "content": "【测试】报告内容已由前端保存。\n\n一、概述\n这是联通性测试。"})
     d = bof(r)
     check("POST workflow/save-report", d.get("success"), str(d)[:150])
+    saved_revision = (d.get("data") or {}).get("revision")
+    check("保存后报告版本更新", bool(saved_revision) and saved_revision != report_revision)
 
     # 6. 导出Word（客户端导出按钮 → /api/agent/download）
     # 上一步刻意存了一份 30 字短桩报告，导出闸门会以「报告过短」拦下（批次 26）。
-    # 这里验的是导出→下载链路本身，所以显式 force；闸门由
-    # tests/test_consistency_export_gate.py 单独覆盖。
+    r = req("POST", "/api/agent/workflow/export", token=token,
+            json_body={"session_id": session_id, "format": "word", "revision": saved_revision})
+    check("短稿没有人工确认时阻止导出", r.status_code == 409 and r.headers.get("X-Export-Blocked") == "1")
     r = req("POST", "/api/agent/workflow/export", token=token,
             json_body={"session_id": session_id, "format": "word", "project_name": project_name,
                        "force": True})
@@ -222,6 +239,26 @@ def main():
         check("GET download pdf文件为真实PDF", is_pdf,
               f"status={r.status_code} bytes={len(r.content)} head={r.content[:8]!r}")
 
+    # 恢复完整正文并验证正常导出。后续检查不能一直基于刻意制造的过短报告。
+    r = req("POST", "/api/agent/workflow/save-report", token=token,
+            json_body={"session_id": session_id, "content": original_report + "\n\n已核对项目资料。",
+                       "revision": saved_revision})
+    restored = (bof(r).get("data") or {}).get("revision")
+    check("核对稿已保存", bool(restored) and restored != saved_revision)
+    stale = req("POST", "/api/agent/workflow/save-report", token=token,
+                json_body={"session_id": session_id, "content": "过期版本", "revision": saved_revision})
+    check("过期版本不得覆盖核对稿", stale.status_code == 409)
+    saved_revision = restored
+    for kind, header in (("word", b"PK"), ("pdf", b"%PDF-")):
+        r = req("POST", "/api/agent/workflow/export", token=token,
+                json_body={"session_id": session_id, "format": kind, "revision": saved_revision})
+        filename = (bof(r).get("data") or {}).get("file_name")
+        check(f"完整报告正常导出 {kind}", r.status_code == 200 and bool(filename), f"status={r.status_code}")
+        if filename:
+            saved = req("GET", f"/api/agent/download/{filename}", token=token)
+            check(f"完整报告可下载 {kind}", saved.status_code == 200 and saved.content.startswith(header)
+                  and len(saved.content) > 1000)
+
     # 8. 问卷生成（客户端/问卷页）
     r = req("POST", "/api/agent/workflow/questionnaire", token=token,
             json_body={"session_id": session_id, "max_questions": 10})
@@ -241,20 +278,24 @@ def main():
 
     # 10. 问卷提交（问卷页submit）
     answers = []
-    for i, q in enumerate(qlist[:5]):
+    for q in qlist:
         answers.append({
             "question_id": q.get("question_id") or q["id"],
             "selected_level_index": 4,
         })
     r = req("POST", "/api/agent/workflow/questionnaire/submit", token=token,
-            json_body={"session_id": session_id, "answers": answers})
+            json_body={"session_id": session_id, "questionnaire_version": qdata.get("questionnaire_version"),
+                       "answers": answers})
     d = bof(r)
-    check("POST 问卷提交", d.get("success") or r.status_code == 200, f"status={r.status_code} {str(d)[:150]}")
+    check("POST 问卷提交", d.get("success") and r.status_code == 200, f"status={r.status_code} {str(d)[:150]}")
+    check("所有答题行已保存", bool(answers) and (d.get("data") or {}).get("saved") == len(answers))
 
     # 11. 问卷答案查询
     r = req("GET", f"/api/agent/workflow/{session_id}/questionnaire/answers", token=token)
     d = bof(r)
-    check("GET 问卷答案", r.status_code == 200, f"status={r.status_code} {str(d)[:100]}")
+    check("GET 问卷答案", r.status_code == 200 and d.get("success"), f"status={r.status_code} {str(d)[:100]}")
+    check("按当前版本读回答卷", d.get("total") == len(answers) and d.get("questionnaire_version")
+          == qdata.get("questionnaire_version"))
 
     # 12. 评分相关（工作流页各按钮）
     r = req("GET", f"/api/agent/workflow/{session_id}/score-summary", token=token)
@@ -273,6 +314,7 @@ def main():
                                     "problem_suggestion_coverage", "steps_and_coverage"],
           str(report.get("checked")))
     log(f"一致性结论：错误 {report.get('error_count')} 项 / 提示 {report.get('warning_count')} 项")
+    check("复核稿无一致性错误", report.get("error_count") == 0, str(report.get("issues"))[:120])
 
     r = req("POST", f"/api/agent/workflow/{session_id}/consistency-check", token=token, json_body={})
     d = bof(r)
@@ -299,6 +341,9 @@ def main():
     r = req("GET", f"/api/agent/workflow/{session_id}/score-summary", token=token)
     d = bof(r)
     summary = d.get("data") or {}
+    results["score_summary"] = {k: summary.get(k) for k in (
+        "total_score", "grade", "total_count", "scored_count", "missing_count", "complete",
+    )}
     check("GET score-summary 带同一份台账",
           (summary.get("disposition") or {}).get("total") == dispo.get("total"),
           f"summary={((summary.get('disposition') or {}).get('total'))} status={dispo.get('total')}")
@@ -347,11 +392,11 @@ def main():
 
     r = req("GET", f"/api/agent/workflow/{session_id}/export-style", token=token)
     d = bof(r)
-    check("GET export-style", d.get("success") or r.status_code == 200, f"status={r.status_code} {str(d)[:120]}")
+    check("GET export-style", d.get("success") and r.status_code == 200, f"status={r.status_code} {str(d)[:120]}")
 
     r = req("GET", f"/api/agent/workflow/{session_id}/modules", token=token)
     d = bof(r)
-    check("GET modules", d.get("success") or r.status_code == 200, f"status={r.status_code} {str(d)[:120]}")
+    check("GET modules", d.get("success") and r.status_code == 200, f"status={r.status_code} {str(d)[:120]}")
 
     # 13. 模板
     r = req("GET", "/api/agent/workflow/templates", token=token)
@@ -374,13 +419,13 @@ def main():
         check("POST report-order（保存章节顺序）", bof(r).get("success"), str(bof(r))[:120])
 
     r = req("POST", "/api/agent/workflow/assemble-report", token=token,
-            json_body={"session_id": session_id, "show_title": True,
+            json_body={"session_id": session_id, "show_title": True, "revision": saved_revision,
                        "include_sections": [s.get("key") for s in sections]})
     d = bof(r)
     rep = (d.get("data") or {}).get("report", "")
     sec_cnt = (d.get("data") or {}).get("section_count", 0)
     check("POST assemble-report（组装报告有内容）", d.get("success") and len(rep) > 500 and sec_cnt > 0,
-          f"len={len(rep)} sections={sec_cnt}")
+          f"len={len(rep)} sections={sec_cnt} status={r.status_code} {d.get('detail', '')}")
 
     # 15. 格式校对（LLM调用，约30-60秒）
     r = req("POST", f"/api/agent/workflow/{session_id}/format-check", token=token, json_body={}, timeout=180)
@@ -391,7 +436,7 @@ def main():
     # 16. 导出样式
     r = req("GET", f"/api/agent/workflow/{session_id}/export-style", token=token)
     d = bof(r)
-    check("GET export-style", d.get("success") or r.status_code == 200, f"status={r.status_code} {str(d)[:100]}")
+    check("GET export-style", d.get("success") and r.status_code == 200, f"status={r.status_code} {str(d)[:100]}")
     r = req("POST", "/api/agent/workflow/export-style", token=token,
             json_body={"session_id": session_id, "font_family": "SimSun", "font_size": 12,
                        "line_spacing": 1.5, "page_margin": 2.5})
@@ -437,9 +482,9 @@ def main():
     return 1 if n_fail else 0
 
 
-if __name__ == "__main__":
+def execute(*, on_generated=None):
     try:
-        code = main()
+        code = main(on_generated=on_generated)
     except Exception as e:
         log(f"异常: {e}")
         import traceback
@@ -447,4 +492,8 @@ if __name__ == "__main__":
         code = 1
     with open(LOG_FILE, "w", encoding="utf-8") as f:
         f.write("\n".join(log_lines))
-    sys.exit(code)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(execute())
